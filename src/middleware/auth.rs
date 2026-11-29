@@ -147,6 +147,10 @@ where
                     .validate(&token)
                     .map_err(|e| handle_unauth(parts, &format!("Got invalid token: {}", e)))?;
 
+                if !scope_allows_path(valid_token_data.claims.scope.as_deref(), parts.uri.path()) {
+                    return Err(handle_unauth(parts, "Token scope does not allow this path"));
+                }
+
                 let (user_model, device_model) = tokio::join!(
                     UM::find_by_identity(&ctx.db, identity),
                     DM::find_device(&ctx.db, identity)
@@ -169,6 +173,45 @@ where
             )),
         }
     }
+}
+
+impl<S> axum::extract::OptionalFromRequestParts<S> for MyJWT
+where
+    AppContext: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<S>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
+    }
+}
+
+fn scope_allows_path(scope: Option<&str>, path: &str) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    if let Some(dongle) = scope.strip_prefix("media:") {
+        let connectdata_prefix = format!("/connectdata/{dongle}/");
+        let download_prefix = format!("/connectdata/download/{dongle}/");
+        let route_prefix_raw = format!("/v1/route/{dongle}|");
+        let route_prefix_encoded = format!("/v1/route/{dongle}%7C");
+        return path.starts_with(&connectdata_prefix)
+            || path.starts_with(&download_prefix)
+            || ((path.starts_with(&route_prefix_raw) || path.starts_with(&route_prefix_encoded))
+                && path.ends_with("/qcamera.m3u8"));
+    }
+    if let Some(dongle) = scope.strip_prefix("upload:") {
+        return path.starts_with(&format!("/connectincoming/{dongle}/"));
+    }
+    false
 }
 
 fn is_useradmin_host(parts: &Parts) -> bool {
@@ -403,5 +446,36 @@ mod tests {
             AuthError::InternalError.into_response().status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    #[test]
+    fn scope_allows_path_enforces_media_and_upload_boundaries() {
+        assert!(scope_allows_path(None, "/v1/me"));
+        assert!(scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/abc123/abc123_ts/0/coords.json"
+        ));
+        assert!(scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/download/abc123/ts/fcameras"
+        ));
+        assert!(scope_allows_path(
+            Some("media:abc123"),
+            "/v1/route/abc123|2024-01-01--00-00-00/qcamera.m3u8"
+        ));
+        assert!(!scope_allows_path(Some("media:abc123"), "/v1/me"));
+        assert!(!scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/other99/other99_ts/0/coords.json"
+        ));
+        assert!(scope_allows_path(
+            Some("upload:abc123"),
+            "/connectincoming/abc123/2024-01-01--00-00-00/0/qlog.zst"
+        ));
+        assert!(!scope_allows_path(
+            Some("upload:abc123"),
+            "/connectdata/abc123/abc123_ts/0/coords.json"
+        ));
+        assert!(!scope_allows_path(Some("unknown:abc123"), "/v1/me"));
     }
 }

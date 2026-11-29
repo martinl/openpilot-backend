@@ -236,10 +236,16 @@ pub async fn get_route_files(
         return Ok(err_resp.into_response());
     }
 
+    let dongle_id = route_id
+        .split_once('|')
+        .map(|(d, _)| d)
+        .unwrap_or(&route_id);
     let jwt_secret = ctx.config.get_jwt_config()?;
-    if let Ok(token) = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), auth.claims.identity.clone())
-    {
+    if let Ok(token) = jwt::JWT::new(&jwt_secret.secret).generate_scoped_token(
+        &(3600 * 24_u64),
+        auth.claims.identity.clone(),
+        format!("media:{dongle_id}"),
+    ) {
         let response = get_links_for_route(&route_id, &client, &token).await;
         match response {
             Ok((_status, body)) => format::json(body),
@@ -274,9 +280,17 @@ where
     });
     segment_models.sort_by_key(|a| a.number);
     let exp = 3600 * 24_u64;
+    let dongle_id = canonical_route_name
+        .split_once('|')
+        .map(|(d, _)| d)
+        .unwrap_or(&canonical_route_name);
     let jwt_secret = ctx.config.get_jwt_config()?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&exp, auth.claims.identity.clone())
+        .generate_scoped_token(
+            &exp,
+            auth.claims.identity.clone(),
+            format!("media:{dongle_id}"),
+        )
         .unwrap_or_default();
 
     let mut response = String::new();
@@ -342,12 +356,20 @@ async fn get_share_signature(
     Path(fullname): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, &'static str)> {
     authorize_route_access(&auth, &ctx.db, &fullname).await?;
+    let dongle_id = fullname
+        .split_once('|')
+        .map(|(d, _)| d)
+        .unwrap_or(&fullname);
     let jwt_secret = ctx
         .config
         .get_jwt_config()
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to get secret"))?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), auth.claims.identity.clone())
+        .generate_scoped_token(
+            &(3600 * 24_u64),
+            auth.claims.identity.clone(),
+            format!("media:{dongle_id}"),
+        )
         .map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -485,7 +507,11 @@ async fn get_upload_url(
         .get_jwt_config()
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to get secrete"))?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), device_model.dongle_id.clone())
+        .generate_scoped_token(
+            &(3600 * 24_u64),
+            device_model.dongle_id.clone(),
+            format!("upload:{}", device_model.dongle_id),
+        )
         .map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -534,7 +560,11 @@ async fn upload_urls_handler(
         .get_jwt_config()
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to get secrete"))?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), device_model.dongle_id.clone())
+        .generate_scoped_token(
+            &(3600 * 24_u64),
+            device_model.dongle_id.clone(),
+            format!("upload:{}", device_model.dongle_id),
+        )
         .map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -939,7 +969,11 @@ async fn route_segment(
     let exp = 3600 * 24_u64;
     let jwt_secret = ctx.config.get_jwt_config()?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&exp, auth.claims.identity.clone())
+        .generate_scoped_token(
+            &exp,
+            auth.claims.identity.clone(),
+            format!("media:{dongle_id}"),
+        )
         .unwrap_or_default();
     let frontend_api_origin = frontend_api_origin_for_request(&headers);
 

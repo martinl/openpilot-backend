@@ -86,21 +86,108 @@ async fn connectdata_downloads_range_and_delete_route_end_to_end() {
     // Public/derived downloads: coords, events, sprite
     // Note: coords_download/events_download/sprite_download take canonical_route_name
     // (`{dongle_id}_{ts}`) in the second path segment.
+    // Public routes allow anonymous access (no Authorization or ?sig= required).
     for file in ["coords.json", "events.json", "sprite.jpg"] {
         let uri = format!("/connectdata/{dongle_id}/{dongle_id}_{ts}/0/{file}");
         let r = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(&uri)
-                    .header(header::AUTHORIZATION, &auth_header)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(r.status(), StatusCode::OK, "failed on {uri}");
+        assert_eq!(r.status(), StatusCode::OK, "failed on public {uri}");
     }
+
+    // SEC-06 + SEC-04: Private route derived files require auth and honor media-scoped ?sig=
+    let priv_ts = "2024-02-05--17-00-00";
+    let priv_fullname = format!("{dongle_id}|{priv_ts}");
+    let priv_route = RM {
+        fullname: priv_fullname.clone(),
+        device_dongle_id: dongle_id.clone(),
+        url: format!("https://api.example.com/connectdata/{dongle_id}/{priv_ts}"),
+        is_public: false,
+        ..Default::default()
+    };
+    priv_route.add_route_self(&db).await.unwrap();
+    {
+        let mut store = mkv.store.data.write().unwrap();
+        store.insert(
+            format!("{dongle_id}_{priv_ts}--0--coords.json"),
+            br#"[{"t":0,"lat":59.4,"lng":24.7}]"#.to_vec(),
+        );
+    }
+
+    let priv_uri = format!("/connectdata/{dongle_id}/{dongle_id}_{priv_ts}/0/coords.json");
+    // Unauthenticated -> 401
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&priv_uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // Non-owner user -> 403
+    let other_user = UM::with_oauth(
+        &db,
+        &OAuthUserParams {
+            name: "github_other_io".into(),
+            email: Some("other_io@example.com".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let other_token = other_user
+        .generate_jwt(common::TEST_JWT_SECRET, &3600)
+        .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&priv_uri)
+                .header(header::AUTHORIZATION, format!("JWT {other_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Owner media-scoped ?sig= -> 200 on derived file, 401 on /v1/me
+    let media_sig = connect::middleware::jwt::JWT::new(common::TEST_JWT_SECRET)
+        .generate_scoped_token(
+            &3600,
+            user.identity.to_string(),
+            format!("media:{dongle_id}"),
+        )
+        .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{priv_uri}?sig={media_sig}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/me")
+                .header(header::AUTHORIZATION, format!("JWT {media_sig}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
     // Authenticated file download with Range header -> 206 Partial Content
     let range_resp = app

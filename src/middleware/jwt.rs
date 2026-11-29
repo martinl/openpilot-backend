@@ -16,6 +16,8 @@ const JWT_ALGORITHM: Algorithm = Algorithm::HS512;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UserClaims {
     pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     nbf: usize,
     iat: usize,
     exp: usize,
@@ -65,12 +67,36 @@ impl JWT {
     /// let _ = JWT::new("PqRwLF2rhHe8J22oBeHy").generate_token(&604800, "PID".to_string());
     /// ```
     pub fn generate_token(&self, expiration: &u64, identity: String) -> JWTResult<String> {
+        self.generate_token_with_scope(expiration, identity, None)
+    }
+
+    /// Generates a new JWT restricted to a specific scope (e.g. `media:<dongle_id>`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JWTResult`] error if encoding fails or the secret is invalid.
+    pub fn generate_scoped_token(
+        &self,
+        expiration: &u64,
+        identity: String,
+        scope: String,
+    ) -> JWTResult<String> {
+        self.generate_token_with_scope(expiration, identity, Some(scope))
+    }
+
+    fn generate_token_with_scope(
+        &self,
+        expiration: &u64,
+        identity: String,
+        scope: Option<String>,
+    ) -> JWTResult<String> {
         #[allow(clippy::cast_possible_truncation)]
         let exp = (get_current_timestamp() + expiration) as usize;
         let nbf = get_current_timestamp() as usize;
         let iat = nbf;
         let claims = UserClaims {
             identity,
+            scope,
             exp,
             nbf,
             iat,
