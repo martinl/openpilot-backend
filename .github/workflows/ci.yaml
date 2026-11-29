@@ -333,11 +333,13 @@ jobs:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64
+          pull: true
           load: true
           push: false
           tags: local/backend:scan
           build-args: |
             BUILD_SHA=${{ github.sha }}
+            CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
 
@@ -363,6 +365,7 @@ jobs:
           sbom: true
           build-args: |
             BUILD_SHA=${{ github.sha }}
+            CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=backend
 
   build-minikeyvalue:
@@ -415,9 +418,12 @@ jobs:
           context: .
           file: ./Dockerfile.minikeyvalue
           platforms: linux/amd64
+          pull: true
           load: true
           push: false
           tags: local/minikeyvalue:scan
+          build-args: |
+            CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=minikeyvalue
           cache-to: type=gha,mode=max,scope=minikeyvalue
 
@@ -441,4 +447,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
+          build-args: |
+            CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=minikeyvalue
