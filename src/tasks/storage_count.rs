@@ -92,7 +92,7 @@ impl Task for StorageCount {
 
                                     // Maintain top 100 largest files
                                     largest_files.push((file_name.clone(), content_length_val));
-                                    largest_files.sort_by(|a, b| b.1.cmp(&a.1));
+                                    largest_files.sort_by_key(|a| std::cmp::Reverse(a.1));
                                     if largest_files.len() > 100 {
                                         largest_files.pop();
                                     }

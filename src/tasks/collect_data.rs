@@ -113,7 +113,7 @@ impl Task for CollectData {
         let server_url = format!("{}/v2", ws_base.trim_end_matches('/'));
         let dongle_id = vars
             .cli_arg("dongle_id")
-            .map(|s| s.to_string())
+            .cloned()
             .or_else(|_| std::env::var("COLLECT_DATA_DONGLE_ID"))
             .expect("Provide dongle_id CLI arg or COLLECT_DATA_DONGLE_ID env var");
         let admin_jwt = std::env::var("ADMIN_JWT").expect("ADMIN_JWT env variable not set");

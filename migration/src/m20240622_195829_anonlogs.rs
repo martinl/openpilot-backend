@@ -28,7 +28,4 @@ enum Anonlogs {
     Table,
     Id,
     Url,
-    
 }
-
-

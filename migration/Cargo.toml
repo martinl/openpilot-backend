@@ -20,3 +20,6 @@ features = [
   "runtime-tokio-rustls", # `ASYNC_RUNTIME` feature
   "sqlx-postgres",
 ]
+
+[lints.rust]
+unsafe_code = "forbid"

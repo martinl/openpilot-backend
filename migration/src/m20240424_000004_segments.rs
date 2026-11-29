@@ -10,7 +10,11 @@ impl MigrationTrait for Migration {
             .create_table(
                 table_auto(Segments::Table)
                     //.col(pk_auto(Segments::Id))
-                    .col(string_uniq(Segments::CanonicalName).unique_key().primary_key())
+                    .col(
+                        string_uniq(Segments::CanonicalName)
+                            .unique_key()
+                            .primary_key(),
+                    )
                     .col(string(Segments::CanonicalRouteName))
                     .col(small_integer(Segments::Number))
                     .col(string(Segments::Url))
@@ -92,7 +96,6 @@ pub enum Segments {
     //GitDirty,
     Can,
     //GitCommit,
-    
 }
 
 #[derive(DeriveIden)]

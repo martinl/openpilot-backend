@@ -15,15 +15,13 @@ impl MigrationTrait for Migration {
         //
         // add column
         //
-        
+
         manager
             .alter_table(
                 Table::alter()
                     .table(Devices::Table)
                     .add_column_if_not_exists(
-                        ColumnDef::new(Devices::Firehose)
-                            .boolean()
-                            .default(true),
+                        ColumnDef::new(Devices::Firehose).boolean().default(true),
                     )
                     .to_owned(),
             )
@@ -41,4 +39,3 @@ impl MigrationTrait for Migration {
             .await
     }
 }
-

@@ -44,7 +44,6 @@ enum Bootlogs {
     DateTime,
 }
 
-
 #[derive(DeriveIden)]
 enum Devices {
     Table,

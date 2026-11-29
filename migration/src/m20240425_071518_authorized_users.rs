@@ -14,8 +14,7 @@ impl MigrationTrait for Migration {
                             .name("idx-authorized_users-refs-pk")
                             .table(AuthorizedUsers::Table)
                             .col(AuthorizedUsers::UserId)
-                            .col(AuthorizedUsers::DeviceDongleId)
-                            ,
+                            .col(AuthorizedUsers::DeviceDongleId),
                     )
                     .col(string(AuthorizedUsers::AccessLevel))
                     .col(integer(AuthorizedUsers::UserId))
@@ -55,7 +54,6 @@ enum AuthorizedUsers {
     DeviceDongleId,
     AccessLevel,
 }
-
 
 #[derive(DeriveIden)]
 enum Users {

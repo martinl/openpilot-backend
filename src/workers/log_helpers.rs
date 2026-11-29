@@ -80,7 +80,7 @@ pub async fn persist_param_value_counts(
             // If more than 100 unique entries, keep only the 100 highest counts
             if merged.len() > 100 {
                 let mut entries: Vec<_> = merged.into_iter().collect();
-                entries.sort_by(|a, b| b.1.cmp(&a.1)); // descending by count
+                entries.sort_by_key(|a| std::cmp::Reverse(a.1)); // descending by count
                 entries.truncate(100);
                 merged = entries.into_iter().collect();
             }

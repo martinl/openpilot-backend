@@ -102,19 +102,8 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
 
-      - name: Check formatting on changed Rust files
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="origin/${{ github.base_ref }}"
-          else
-            BASE="HEAD~1"
-          fi
-          FILES=$(git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.rs' || true)
-          if [ -z "$FILES" ]; then
-            echo "No Rust files changed; skipping rustfmt."
-            exit 0
-          fi
-          echo "$FILES" | xargs rustfmt --edition 2021 --config skip_children=true --check
+      - name: Check formatting across workspace
+        run: cargo fmt --all -- --check
 
   audit:
     name: Security Audit (Cargo)
@@ -199,7 +188,7 @@ jobs:
           cache-all-crates: "true"
 
       - name: Run cargo clippy
-        run: cargo clippy --all-features
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Run cargo test with coverage
         env:

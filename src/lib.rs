@@ -1,6 +1,6 @@
 pub mod app;
 #[rustfmt::skip]
-#[allow(clippy::extra_unused_type_parameters)]
+#[allow(unsafe_code, clippy::all)]
 pub mod cereal;
 pub mod common;
 pub mod controllers;

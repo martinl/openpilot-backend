@@ -318,7 +318,7 @@ async fn delete_route(
             );
         }
     }
-    let canonical_route_name = format!("{}|{}", &dongle_id, &timestamp);
+    let canonical_route_name = format!("{dongle_id}|{timestamp}");
     RM::delete_route(&ctx.db, &canonical_route_name).await?; // should cascade to segments
 
     let query = mkv_helpers::list_keys_starting_with(&canonical_route_name.replace("|", "_"));

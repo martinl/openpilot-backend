@@ -212,16 +212,14 @@ impl worker::Worker<LogSegmentWorkerArgs> for LogSegmentWorker {
                             Ok(route) => route,
                             Err(e) => {
                                 return Err(sidekiq::Error::Message(format!(
-                                    "Route {} reported as existing but find_route failed: {}",
-                                    &canonical_route_name, e
-                                )))
+                                    "Route {canonical_route_name} reported as existing but find_route failed: {e}"
+                                )));
                             }
                         }
                     }
                     Err(e) => {
                         return Err(sidekiq::Error::Message(format!(
-                            "Failed to add route {}: {}",
-                            &canonical_route_name, e
+                            "Failed to add route {canonical_route_name}: {e}"
                         )))
                     }
                 }
@@ -268,16 +266,14 @@ impl worker::Worker<LogSegmentWorkerArgs> for LogSegmentWorker {
                             Ok(segment) => segment,
                             Err(e) => {
                                 return Err(sidekiq::Error::Message(format!(
-                                    "Segment {} reported as existing but find_one failed: {}",
-                                    &canonical_name, e
-                                )))
+                                    "Segment {canonical_name} reported as existing but find_one failed: {e}"
+                                )));
                             }
                         }
                     }
                     Err(e) => {
                         return Err(sidekiq::Error::Message(format!(
-                            "Failed to add segment {}: {}",
-                            &canonical_name, e
+                            "Failed to add segment {canonical_name}: {e}"
                         )))
                     }
                 }
@@ -850,7 +846,7 @@ async fn parse_qlog(
                             qlog_result.device_type = init_data
                                 .get_device_type()
                                 .ok()
-                                .map_or(log_capnp::init_data::DeviceType::Unknown, |d| d);
+                                .unwrap_or(log_capnp::init_data::DeviceType::Unknown);
 
                             let params = init_data.get_params().ok();
 
