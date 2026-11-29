@@ -45,7 +45,7 @@ impl Task for SeedFromMkv {
         ];
         let mut keys = Vec::with_capacity(1000);
         if let Some(dongle_id_filter) = dongle_id_filter {
-            let query = common::mkv_helpers::list_keys_starting_with(&dongle_id_filter.to_string());
+            let query = common::mkv_helpers::list_keys_starting_with(dongle_id_filter);
             let response = client.get(&query).send().await.unwrap();
 
             if !response.status().is_success() {
@@ -116,16 +116,14 @@ impl Task for SeedFromMkv {
                         continue;
                     }
 
-                    if file_type.to_string().ends_with(".unlog")
-                        || file_type.to_string().ends_with("sprite.jpg")
-                        || file_type.to_string().ends_with("coords.json")
-                        || file_type.to_string().ends_with("events.json")
+                    if file_type.ends_with(".unlog")
+                        || file_type.ends_with("sprite.jpg")
+                        || file_type.ends_with("coords.json")
+                        || file_type.ends_with("events.json")
                     {
                         // skip this file
                         continue;
-                    } else if (file_type.to_string().ends_with("qlog.bz2"))
-                        || (file_type.to_string().ends_with("qlog.zst"))
-                    {
+                    } else if file_type.ends_with("qlog.bz2") || file_type.ends_with("qlog.zst") {
                         // delete the unlog file from mkv
                         let unlog_file_name = file_name
                             .replace(".bz2", ".unlog")
@@ -164,10 +162,10 @@ impl Task for SeedFromMkv {
                         app_context,
                         LogSegmentWorkerArgs {
                             internal_file_url: internal_url,
-                            dongle_id: dongle_id.to_string(),
-                            timestamp: timestamp.to_string(),
-                            segment: segment.to_string(),
-                            file: file_type.to_string(),
+                            dongle_id,
+                            timestamp,
+                            segment,
+                            file: file_type,
                             create_time: SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .unwrap_or_default()

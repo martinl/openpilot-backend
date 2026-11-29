@@ -40,7 +40,7 @@ impl super::_entities::authorized_users::Model {
     pub async fn is_user_authorized(db: &DatabaseConnection, params: &AuthorizeParams) -> bool {
         let permission = authorized_users::Entity::find()
             .filter(Column::UserId.eq(params.user_id))
-            .filter(Column::DeviceDongleId.eq(params.device_dongle_id.to_string()))
+            .filter(Column::DeviceDongleId.eq(&params.device_dongle_id))
             .one(db)
             .await
             .expect("Database query failed");
@@ -56,7 +56,7 @@ impl super::_entities::authorized_users::Model {
 
         let permission = ActiveModel {
             user_id: ActiveValue::Set(params.user_id),
-            device_dongle_id: ActiveValue::Set(params.device_dongle_id.to_string()),
+            device_dongle_id: ActiveValue::Set(params.device_dongle_id.clone()),
             access_level: ActiveValue::Set("read".to_string()),
             ..Default::default()
         }
@@ -77,7 +77,7 @@ impl super::_entities::authorized_users::Model {
         // Use DeleteMany for deleting multiple records based on a condition
         let rows = Entity::delete_many()
             .filter(Column::UserId.eq(params.user_id))
-            .filter(Column::DeviceDongleId.eq(params.device_dongle_id.to_string()))
+            .filter(Column::DeviceDongleId.eq(&params.device_dongle_id))
             .exec(&txn)
             .await?;
 

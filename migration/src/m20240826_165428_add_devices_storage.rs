@@ -15,7 +15,7 @@ impl MigrationTrait for Migration {
         //
         // add column
         //
-        
+
         manager
             .alter_table(
                 Table::alter()
@@ -29,7 +29,6 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await
-        
 
         //
         // delete column
@@ -72,4 +71,3 @@ impl MigrationTrait for Migration {
             .await
     }
 }
-

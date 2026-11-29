@@ -7,7 +7,6 @@ pub struct Migration;
 enum Devices {
     Table,
     Locations,
-    
 }
 
 #[async_trait::async_trait]
@@ -58,13 +57,12 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
-        .alter_table(
-            Table::alter()
-                .table(Devices::Table)
-                .drop_column(Devices::Locations)
-                .to_owned(),
-        )
-        .await
+            .alter_table(
+                Table::alter()
+                    .table(Devices::Table)
+                    .drop_column(Devices::Locations)
+                    .to_owned(),
+            )
+            .await
     }
 }
-

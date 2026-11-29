@@ -178,7 +178,7 @@ pub async fn get_route_files(
     // Do not need to check for data ownership because its done when you try to fetch the data
     let jwt_secret = ctx.config.get_jwt_config()?;
     if let Ok(token) = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), auth.claims.identity.to_string())
+        .generate_token(&(3600 * 24_u64), auth.claims.identity.clone())
     {
         println!("Fetching files for Route ID: {}", route_id);
         let response = get_links_for_route(&route_id, &client, &token).await;
@@ -210,11 +210,11 @@ where
         "ecam_url" => !segment.ecam_url.is_empty(),
         _ => false,
     });
-    segment_models.sort_by(|a, b| a.number.cmp(&b.number));
+    segment_models.sort_by_key(|a| a.number);
     let exp = 3600 * 24_u64;
     let jwt_secret = ctx.config.get_jwt_config()?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&exp, auth.claims.identity.to_string())
+        .generate_token(&exp, auth.claims.identity.clone())
         .unwrap_or_default();
 
     let mut response = String::new();
@@ -284,7 +284,7 @@ async fn get_share_signature(
         .get_jwt_config()
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to get secret"))?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), auth.claims.identity.to_string())
+        .generate_token(&(3600 * 24_u64), auth.claims.identity.clone())
         .map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -881,7 +881,7 @@ async fn route_segment(
     let exp = 3600 * 24_u64;
     let jwt_secret = ctx.config.get_jwt_config()?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&exp, auth.claims.identity.to_string())
+        .generate_token(&exp, auth.claims.identity.clone())
         .unwrap_or_default();
     let frontend_api_origin = frontend_api_origin_for_request(&headers);
 
@@ -1002,7 +1002,7 @@ async fn get_me(auth: MyJWT, State(ctx): State<AppContext>) -> Result<Response> 
 async fn get_me_jwt(auth: MyJWT, State(ctx): State<AppContext>) -> Result<Response> {
     let jwt_secret = ctx.config.get_jwt_config()?;
     let token = jwt::JWT::new(&jwt_secret.secret)
-        .generate_token(&(3600 * 24_u64), auth.claims.identity.to_string())
+        .generate_token(&(3600 * 24_u64), auth.claims.identity.clone())
         .map_err(|_e| crate::loco_rs::Error::Message("Failed to generate JWT token".to_string()))?;
 
     format::json(GenericResponse {

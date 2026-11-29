@@ -95,9 +95,8 @@ impl worker::Worker<BootlogParserWorkerArgs> for BootlogParserWorker {
                 "{api_endpoint}/connectdata/logs?url={}",
                 common::mkv_helpers::get_mkv_file_url(&format!(
                     "{}_{}",
-                    &args.dongle_id,
-                    &args
-                        .file_name
+                    args.dongle_id,
+                    args.file_name
                         .replace(".bz2", ".unlog")
                         .replace(".zst", ".unlog")
                 ))

@@ -66,7 +66,6 @@ enum Devices {
     Locations,
 }
 
-
 #[derive(DeriveIden)]
 enum Users {
     Table,

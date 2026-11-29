@@ -195,7 +195,7 @@ pub async fn onebox_handler(
     if let Some(canonical_route) = canonical_route_name {
         let mut segment_models = Some(SM::find_segments_by_route(&ctx.db, &canonical_route).await?);
         if let Some(segment_models) = segment_models.as_mut() {
-            segment_models.sort_by(|a, b| a.number.cmp(&b.number));
+            segment_models.sort_by_key(|a| a.number);
         }
 
         master_template.segments = segment_models.map(|segments| SegmentsTemplate {
