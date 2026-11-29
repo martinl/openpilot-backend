@@ -248,10 +248,14 @@ async fn get_disk_usage(client: &reqwest::Client) -> Vec<DiskSpace> {
 }
 
 pub async fn get_server_usage(
+    auth: crate::middleware::auth::MyJWT,
     ViewEngine(view): ViewEngine<TeraView>,
     State(ctx): State<AppContext>,
     Extension(client): Extension<reqwest::Client>,
 ) -> Result<impl IntoResponse> {
+    if auth.user_model.is_none() {
+        return unauthorized("Unauthorized");
+    }
     let utc_time_now_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

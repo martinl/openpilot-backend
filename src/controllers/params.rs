@@ -1,7 +1,15 @@
 use crate::loco_rs::prelude::*;
 use axum::extract::Query;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
+
+static PARAM_NAME_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^[A-Za-z0-9_-]{1,128}$").expect("param name regex should compile")
+});
+
+fn is_valid_param_name(name: &str) -> bool {
+    PARAM_NAME_REGEX.is_match(name)
+}
 
 #[derive(Deserialize)]
 pub struct ParamsQuery {
@@ -9,15 +17,22 @@ pub struct ParamsQuery {
 }
 
 pub async fn list_or_get_params(
-    _auth: crate::middleware::auth::MyJWT,
+    auth: crate::middleware::auth::MyJWT,
     State(_ctx): State<AppContext>,
     Query(query): Query<ParamsQuery>,
 ) -> Result<Response> {
+    if auth.user_model.is_none() {
+        return unauthorized("Only users can access params");
+    }
     if let Some(params_str) = query.params {
         let param_list: HashSet<_> = params_str
             .split(',')
             .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .collect();
+        if param_list.iter().any(|p| !is_valid_param_name(p)) {
+            return bad_request("Invalid parameter name");
+        }
         let mut result = serde_json::Map::new();
         for p in param_list {
             let try_paths = [format!("/params/{}.json", p), format!("/params/{}", p)];
@@ -62,7 +77,7 @@ pub async fn list_or_get_params(
 }
 
 pub async fn get_params_metrics(
-    _auth: crate::middleware::auth::MyJWT,
+    auth: crate::middleware::auth::MyJWT,
     State(_ctx): State<AppContext>,
     Query(query): Query<ParamsQuery>,
 ) -> Result<Response> {
@@ -70,13 +85,23 @@ pub async fn get_params_metrics(
     use std::fs;
     use std::path::Path;
 
+    if auth.user_model.is_none() {
+        return unauthorized("Only users can access params");
+    }
+
     // Parse the params from the query string
     let param_set: Option<HashSet<String>> = query.params.as_ref().map(|params_str| {
         params_str
             .split(',')
             .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .collect()
     });
+    if let Some(ref set) = param_set {
+        if set.iter().any(|p| !is_valid_param_name(p)) {
+            return bad_request("Invalid parameter name");
+        }
+    }
 
     // Map: param_name -> value -> count
     let mut result: HashMap<String, HashMap<String, usize>> = HashMap::new();
@@ -125,4 +150,37 @@ pub fn routes() -> Routes {
         .prefix("params")
         .add("/", get(list_or_get_params))
         .add("/metrics", get(get_params_metrics))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_param_name;
+
+    #[test]
+    fn param_name_allowlist_blocks_traversal_and_special_chars() {
+        for valid in [
+            "DongleId",
+            "CarParams",
+            "OpenpilotEnabledToggle",
+            "param_1-test",
+        ] {
+            assert!(is_valid_param_name(valid), "expected valid: {valid}");
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../etc/passwd",
+            "../../proc/self/environ",
+            "foo/bar",
+            "foo.json",
+            "foo bar",
+            "foo\0bar",
+        ] {
+            assert!(
+                !is_valid_param_name(invalid),
+                "expected invalid: {invalid:?}"
+            );
+        }
+    }
 }

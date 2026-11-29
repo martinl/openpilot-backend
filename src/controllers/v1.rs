@@ -1347,19 +1347,18 @@ struct RTCIceServer {
     credential: String,
 }
 
-#[allow(dead_code)]
 fn generate_turn_credentials(secret_key: &str) -> (String, String) {
     // Get the current UNIX timestamp (valid for 1 hour)
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs()
         + 3600;
 
     let username = timestamp.to_string();
 
     // Generate HMAC-SHA256 hash as the password
-    let mut mac = HmacSha256::new_from_slice(secret_key.as_bytes()).unwrap();
+    let mut mac = HmacSha256::new_from_slice(secret_key.as_bytes()).expect("HMAC accepts any key");
     mac.update(username.as_bytes());
     let credential = base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
@@ -1370,25 +1369,31 @@ fn generate_turn_credentials(secret_key: &str) -> (String, String) {
 }
 
 async fn get_ice_servers(_auth: MyJWT) -> Result<Json<Vec<RTCIceServer>>, StatusCode> {
-    tracing::info!("Getting ICE servers");
+    let stun_url =
+        env_nonempty("STUN_URL").unwrap_or_else(|| "stun:stun.l.google.com:19302".to_string());
+    let mut ice_servers = vec![RTCIceServer {
+        urls: stun_url,
+        username: String::new(),
+        credential: String::new(),
+    }];
 
-    let ice_servers = vec![
-        RTCIceServer {
-            urls: "stun:stun.l.google.com:19302".to_string(),
-            username: "".to_string(),
-            credential: "".to_string(),
-        },
-        RTCIceServer {
-            urls: "turn:85.190.241.173:3478".to_string(),
-            username: "testuser".to_string(),
-            credential: "testpass".to_string(),
-        },
-        RTCIceServer {
-            urls: "stun:85.190.241.173:3478".to_string(),
-            username: "testuser".to_string(),
-            credential: "testpass".to_string(),
-        },
-    ];
+    if let (Some(turn_urls), Some(turn_secret)) =
+        (env_nonempty("TURN_URL"), env_nonempty("TURN_SECRET"))
+    {
+        let (username, credential) = generate_turn_credentials(&turn_secret);
+        for url in turn_urls
+            .split(',')
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            ice_servers.push(RTCIceServer {
+                urls: url.to_string(),
+                username: username.clone(),
+                credential: credential.clone(),
+            });
+        }
+    }
+
     Ok(Json(ice_servers))
 }
 

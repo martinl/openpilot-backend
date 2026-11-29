@@ -825,6 +825,12 @@
         }
       }
 
+      function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, function(ch) {
+          return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+        });
+      }
+
       // --- Show upload queue in modal ---
       let uploadQueueModalInterval = null;
 
@@ -875,13 +881,15 @@
           const fileName = item.path.split('/').pop();
           const routeName = item.path.split('/').slice(-2, -1).join('/');
 
-          const progress = Math.round(item.progress * 100);
+          const progress = Number.isFinite(item.progress) ? Math.round(item.progress * 100) : 0;
           const status = item.current ? (progress >= 100 ? 'Complete' : 'Uploading') : 'Pending';
           const statusClass = status.toLowerCase();
+          const safeHref = '/?onebox=' + encodeURIComponent(`${dongleId}|${routeName}`);
+          const safeLabel = escapeHtml(`${routeName}/${fileName}`);
 
           html += `
             <tr>
-                <td><a class="queue-file-link" href="/?onebox=${dongleId}|${routeName}" title="${routeName}/${fileName}">${routeName}/${fileName}</a></td>
+                <td><a class="queue-file-link" href="${safeHref}" title="${safeLabel}">${safeLabel}</a></td>
               <td class="queue-progress-cell">
                 <span class="queue-progress-wrap">
                   <progress value="${progress}" max="100"></progress>
@@ -1001,7 +1009,10 @@
                   if (fileType === 'dcam') { fileName = 'dcamera.hevc'; url = window.segmentFileUrls?.[segmentNum]?.dcam_url; }
                   if (fileType === 'ecam') { fileName = 'ecamera.hevc'; url = window.segmentFileUrls?.[segmentNum]?.ecam_url; }
                   if (url) {
-                    td.innerHTML = `<a href="${url}">${fileName}</a>`;
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.textContent = fileName;
+                    td.replaceChildren(link);
                   }
                 }
               }
@@ -1266,8 +1277,8 @@
                   createdLocal = new Date(log.created * 1000).toLocaleString();
                 }
                 html += `<tr><td>` +
-                    `<b>Created:</b> ${createdLocal}<br>` +
-                    `<pre style="white-space: pre-wrap; word-wrap: break-word;">${JSON.stringify(log, null, 2)}</pre>` +
+                    `<b>Created:</b> ${escapeHtml(createdLocal)}<br>` +
+                    `<pre style="white-space: pre-wrap; word-wrap: break-word;">${escapeHtml(JSON.stringify(log, null, 2))}</pre>` +
                     `</td></tr>`;
             });
             html += '</table>';

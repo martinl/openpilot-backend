@@ -17,8 +17,8 @@ use crate::models::{devices::DM, users::UM};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DeviceClaims {
-    register: bool,
-    exp: i64,
+    pub register: bool,
+    pub exp: i64,
 }
 
 ///Query parameters
@@ -73,34 +73,44 @@ struct PilotAuthResponse {
 async fn decode_register_token(
     params: &DeviceRegistrationParams,
 ) -> Option<TokenData<DeviceClaims>> {
-    // Detect alg from header; default to RS256 for legacy behavior
-    let alg = decode_header(&params.register_token)
-        .ok()
-        .map(|h| h.alg)
-        .unwrap_or(Algorithm::RS256);
+    let alg = decode_header(&params.register_token).ok()?.alg;
 
     let (validation, key) = match alg {
-        Algorithm::RS256 => {
+        Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 => {
             let key = DecodingKey::from_rsa_pem(params.public_key.as_bytes()).ok()?;
-            (Validation::new(Algorithm::RS256), key)
+            (Validation::new(alg), key)
         }
-        Algorithm::ES256 => {
+        Algorithm::ES256 | Algorithm::ES384 => {
             let key = DecodingKey::from_ec_pem(params.public_key.as_bytes()).ok()?;
-            (Validation::new(Algorithm::ES256), key)
+            (Validation::new(alg), key)
         }
-        _ => return None, // unsupported alg
+        _ => return None,
     };
 
     decode::<DeviceClaims>(&params.register_token, &key, &validation).ok()
 }
 
+fn registration_enabled() -> bool {
+    env::var("REGISTRATION_ENABLED")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+        .unwrap_or(true)
+}
+
 pub async fn pilotauth(
     State(ctx): State<AppContext>,
     Query(params): Query<DeviceRegistrationParams>,
-) -> impl IntoResponse {
-    let _token = decode_register_token(&params).await;
+) -> axum::response::Response {
+    if !registration_enabled() {
+        return (StatusCode::FORBIDDEN, "Device registration is disabled").into_response();
+    }
+    let Some(token_data) = decode_register_token(&params).await else {
+        return (StatusCode::UNAUTHORIZED, "Invalid register_token").into_response();
+    };
+    if !token_data.claims.register {
+        return (StatusCode::UNAUTHORIZED, "Invalid register_token").into_response();
+    }
+
     let dongle_id = params.generate_dongle_id();
-    // TODO Add blacklist or whitelist here. Maybe a db table
     let result = DM::register_device(&ctx.db, params, &dongle_id).await;
     match result {
         Ok(_) => {
@@ -112,13 +122,15 @@ pub async fn pilotauth(
                     access_token: "".into(),
                 }),
             )
+                .into_response()
         }
         Err(result) => {
             tracing::error!("Failed to register device: {} {}", dongle_id, result);
             (
                 StatusCode::FORBIDDEN,
-                Err(crate::loco_rs::Error::Model(result)),
+                Err::<axum::response::Response, _>(crate::loco_rs::Error::Model(result)),
             )
+                .into_response()
         }
     }
 }
@@ -147,10 +159,11 @@ async fn decode_pair_token(
 ) -> Result<DevicePairClaims, jsonwebtoken::errors::Error> {
     let token_data = jsonwebtoken::dangerous::insecure_decode::<DevicePairClaims>(jwt)?;
 
-    let device = match DM::find_device(&ctx.db, &token_data.claims.identity).await {
-        Ok(device) => device,
-        Err(_e) => return Ok(token_data.claims),
-    };
+    let device = DM::find_device(&ctx.db, &token_data.claims.identity)
+        .await
+        .map_err(|_| {
+            jsonwebtoken::errors::Error::from(jsonwebtoken::errors::ErrorKind::InvalidSubject)
+        })?;
 
     let alg = token_data.header.alg;
     let key = match alg {
@@ -212,37 +225,101 @@ pub struct GithubAuthParams {
     provider: Option<String>,
 }
 
+fn extract_authority(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        if trimmed.contains(['/', '\\', '@', '?', '#']) || trimmed.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+        format!("https://{trimmed}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    match parsed.port() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host.to_string()),
+    }
+}
+
+fn is_allowed_oauth_redirect_authority(authority: &str) -> bool {
+    let allow_localhost = env::var("OAUTH_ALLOW_LOCALHOST")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+        .unwrap_or(true);
+
+    let host_only = authority.split(':').next().unwrap_or_default();
+    if allow_localhost && (host_only == "localhost" || host_only == "127.0.0.1") {
+        return true;
+    }
+
+    for var in [
+        "FRONTEND_URL",
+        "FRONTEND_ENDPOINT",
+        "USERADMIN_URL",
+        "USERADMIN_HOST",
+    ] {
+        if let Ok(val) = env::var(var) {
+            if let Some(allowed) = extract_authority(&val) {
+                if allowed.eq_ignore_ascii_case(authority) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn build_oauth_redirect_url(state: &str, code: &str) -> Option<String> {
+    let parts: Vec<&str> = state.split(',').collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let authority = extract_authority(parts[1])?;
+    if !is_allowed_oauth_redirect_authority(&authority) {
+        return None;
+    }
+    let host_only = authority.split(':').next().unwrap_or_default();
+    let scheme = if host_only == "localhost" || host_only == "127.0.0.1" {
+        "http"
+    } else {
+        "https"
+    };
+    let url = url::Url::parse_with_params(
+        &format!("{scheme}://{authority}/auth/"),
+        &[("provider", "h"), ("code", code)],
+    )
+    .ok()?;
+    Some(url.to_string())
+}
+
 async fn github_redirect_handler(
     State(_ctx): State<AppContext>,
     Query(params): Query<GithubAuthParams>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    if let Some(state) = params.state {
-        // Split the state to get the service URL
-        let parts: Vec<&str> = state.split(',').collect();
-        if parts.len() != 2 {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let service_url = parts[1];
-        let scheme = if service_url.starts_with("localhost") || service_url.starts_with("127.0.0.1")
-        {
-            "http"
-        } else {
-            "https"
-        };
-        let redirect_url = format!(
-            "{}://{}/auth/?provider=h&code={}",
-            scheme, service_url, params.code
-        ); // handle openpilot tools auth
+    let state = params.state.as_deref().ok_or(StatusCode::BAD_REQUEST)?;
+    let redirect_url =
+        build_oauth_redirect_url(state, &params.code).ok_or(StatusCode::BAD_REQUEST)?;
 
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "Location",
-            HeaderValue::from_str(&redirect_url).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::LOCATION,
+        HeaderValue::from_str(&redirect_url).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
 
-        return Ok((StatusCode::FOUND, headers));
-    }
-    Err(StatusCode::BAD_REQUEST)
+    Ok((StatusCode::FOUND, headers))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -314,11 +391,10 @@ pub async fn get_auth(
         }
     };
 
-    let token_response: GithubTokenResponse = response
-        .json()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-        .unwrap();
+    let Ok(token_response) = response.json::<GithubTokenResponse>().await else {
+        tracing::warn!("GitHub OAuth token exchange did not return an access_token");
+        return unauthorized("Invalid or expired GitHub OAuth code");
+    };
 
     let user_response = client
         .get("https://api.github.com/user")
@@ -434,11 +510,10 @@ async fn post_auth(
         }
     };
 
-    let token_response: GithubTokenResponse = response
-        .json()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-        .unwrap();
+    let Ok(token_response) = response.json::<GithubTokenResponse>().await else {
+        tracing::warn!("GitHub OAuth token exchange did not return an access_token");
+        return unauthorized("Invalid or expired GitHub OAuth code");
+    };
 
     let user_response = client
         .get("https://api.github.com/user")
@@ -546,4 +621,127 @@ pub fn routes() -> Routes {
         .add("/auth", post(post_auth).get(get_auth))
         .add("/auth/h/redirect", get(github_redirect_handler))
         .add("/user/token", get(get_user_token))
+}
+
+#[cfg(test)]
+mod tests {
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    use serial_test::serial;
+
+    use super::*;
+
+    const TEST_EC_PKCS8_DER: &[u8] = &[
+        48, 129, 135, 2, 1, 0, 48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206,
+        61, 3, 1, 7, 4, 109, 48, 107, 2, 1, 1, 4, 32, 0, 159, 156, 243, 42, 150, 25, 167, 109, 167,
+        237, 113, 148, 235, 10, 17, 22, 45, 43, 66, 118, 86, 174, 240, 140, 6, 220, 5, 251, 237, 1,
+        89, 161, 68, 3, 66, 0, 4, 238, 228, 32, 161, 174, 169, 102, 252, 7, 162, 60, 36, 11, 44,
+        168, 88, 14, 34, 87, 232, 76, 122, 44, 172, 65, 42, 66, 170, 107, 175, 141, 229, 228, 143,
+        185, 145, 190, 27, 75, 208, 228, 1, 230, 39, 142, 51, 96, 137, 154, 138, 193, 138, 99, 184,
+        92, 53, 249, 124, 105, 103, 237, 205, 38, 140,
+    ];
+    const TEST_EC_PUBLIC_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7uQgoa6pZvwHojwkCyyoWA4iV+hM\neiysQSpCqmuvjeXkj7mRvhtL0OQB5ieOM2CJmorBimO4XDX5fGln7c0mjA==\n-----END PUBLIC KEY-----\n";
+
+    #[tokio::test]
+    async fn decode_register_token_verifies_signature_and_rejects_forgeries() {
+        let exp = jsonwebtoken::get_current_timestamp() as i64 + 3600;
+        let valid_tok = encode(
+            &Header::new(Algorithm::ES256),
+            &DeviceClaims {
+                register: true,
+                exp,
+            },
+            &EncodingKey::from_ec_der(TEST_EC_PKCS8_DER),
+        )
+        .unwrap();
+
+        let valid_params = DeviceRegistrationParams {
+            imei: "111111111111111".into(),
+            imei2: "222222222222222".into(),
+            serial: "ser-1".into(),
+            public_key: TEST_EC_PUBLIC_PEM.into(),
+            register_token: valid_tok,
+        };
+        let parsed = decode_register_token(&valid_params).await.unwrap();
+        assert!(parsed.claims.register);
+
+        // Invalid token string must fail
+        let mut bad_params = DeviceRegistrationParams {
+            register_token: "not-a-jwt".into(),
+            ..DeviceRegistrationParams {
+                imei: valid_params.imei.clone(),
+                imei2: valid_params.imei2.clone(),
+                serial: valid_params.serial.clone(),
+                public_key: valid_params.public_key.clone(),
+                register_token: String::new(),
+            }
+        };
+        assert!(decode_register_token(&bad_params).await.is_none());
+
+        // Symmetric HS256 algorithm confusion attempt must fail
+        let hs_tok = encode(
+            &Header::new(Algorithm::HS256),
+            &DeviceClaims {
+                register: true,
+                exp,
+            },
+            &EncodingKey::from_secret(TEST_EC_PUBLIC_PEM.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        bad_params.register_token = hs_tok;
+        assert!(decode_register_token(&bad_params).await.is_none());
+    }
+
+    #[test]
+    #[serial]
+    fn oauth_redirect_allowlist_permits_configured_hosts_and_blocks_open_redirects() {
+        let prev_fe = env::var("FRONTEND_URL").ok();
+        let prev_ua = env::var("USERADMIN_HOST").ok();
+        let prev_local = env::var("OAUTH_ALLOW_LOCALHOST").ok();
+
+        env::set_var("FRONTEND_URL", "https://connect.example.com");
+        env::set_var("USERADMIN_HOST", "useradmin.example.com");
+        env::remove_var("OAUTH_ALLOW_LOCALHOST");
+
+        assert_eq!(
+            build_oauth_redirect_url("service,connect.example.com", "abc123").as_deref(),
+            Some("https://connect.example.com/auth/?provider=h&code=abc123")
+        );
+        assert_eq!(
+            build_oauth_redirect_url("service,useradmin.example.com", "abc123").as_deref(),
+            Some("https://useradmin.example.com/auth/?provider=h&code=abc123")
+        );
+        assert_eq!(
+            build_oauth_redirect_url("service,localhost:3000", "abc123").as_deref(),
+            Some("http://localhost:3000/auth/?provider=h&code=abc123")
+        );
+
+        for malicious in [
+            "service,evil.example.com",
+            "service,connect.example.com.evil.com",
+            "service,evil.com@connect.example.com",
+            "service,connect.example.com/evil",
+            "invalid-state-without-comma",
+        ] {
+            assert!(
+                build_oauth_redirect_url(malicious, "abc123").is_none(),
+                "expected {malicious} to be blocked"
+            );
+        }
+
+        env::set_var("OAUTH_ALLOW_LOCALHOST", "false");
+        assert!(build_oauth_redirect_url("service,localhost:3000", "abc123").is_none());
+
+        match prev_fe {
+            Some(v) => env::set_var("FRONTEND_URL", v),
+            None => env::remove_var("FRONTEND_URL"),
+        }
+        match prev_ua {
+            Some(v) => env::set_var("USERADMIN_HOST", v),
+            None => env::remove_var("USERADMIN_HOST"),
+        }
+        match prev_local {
+            Some(v) => env::set_var("OAUTH_ALLOW_LOCALHOST", v),
+            None => env::remove_var("OAUTH_ALLOW_LOCALHOST"),
+        }
+    }
 }
