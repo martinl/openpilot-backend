@@ -115,14 +115,9 @@ pub async fn asset_download(
             }
 
             let mut response_builder = Response::builder().status(status);
-            let mut is_video = false;
-            let mut content_type = None;
-            if lookup_key.ends_with(".ts") {
-                is_video = true;
-                content_type = Some("video/mp2t");
-            }
+            let is_video = status.is_success() && lookup_key.ends_with(".ts");
             for (key, value) in response.headers().iter() {
-                if key == hyper::header::TRANSFER_ENCODING {
+                if key == hyper::header::TRANSFER_ENCODING || key == hyper::header::CACHE_CONTROL {
                     continue;
                 }
                 // Don't forward backend's Content-Type or Content-Disposition for video files
@@ -134,27 +129,34 @@ pub async fn asset_download(
                 }
                 response_builder = response_builder.header(key, value);
             }
-            if let Some(ct) = content_type {
-                response_builder = response_builder.header(hyper::header::CONTENT_TYPE, ct);
-            }
-            if is_video {
-                response_builder = response_builder.header(
-                    hyper::header::CONTENT_DISPOSITION,
-                    format!("inline; filename=\"{lookup_key}\""),
-                );
-            } else {
-                response_builder = response_builder.header(
-                    hyper::header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"{lookup_key}\""),
-                );
-            }
-            response_builder =
-                response_builder.header(hyper::header::CACHE_CONTROL, "public, max-age=31536000");
+            response_builder = apply_asset_headers(response_builder, status, is_video, &lookup_key);
             let body = reqwest::Body::wrap_stream(response.bytes_stream());
             let proxy_response = response_builder.body(body).unwrap();
             Ok(proxy_response)
         }
         Err(_) => Err((StatusCode::BAD_GATEWAY, "Internal server error")),
+    }
+}
+
+fn apply_asset_headers(
+    mut builder: axum::http::response::Builder,
+    status: StatusCode,
+    is_video: bool,
+    lookup_key: &str,
+) -> axum::http::response::Builder {
+    if status.is_success() {
+        if is_video {
+            builder = builder.header(hyper::header::CONTENT_TYPE, "video/mp2t");
+        }
+        let disp = if is_video { "inline" } else { "attachment" };
+        builder
+            .header(
+                hyper::header::CONTENT_DISPOSITION,
+                format!("{disp}; filename=\"{lookup_key}\""),
+            )
+            .header(hyper::header::CACHE_CONTROL, "public, max-age=31536000")
+    } else {
+        builder.header(hyper::header::CACHE_CONTROL, "no-store")
     }
 }
 
@@ -1112,6 +1114,55 @@ mod tests {
                 (StatusCode::BAD_REQUEST, "Invalid lookup key"),
                 "expected 400 for key {bad_key:?}"
             );
+        }
+    }
+
+    #[test]
+    fn apply_asset_headers_caches_2xx_and_sets_no_store_on_errors() {
+        let cases = [
+            (
+                StatusCode::OK,
+                false,
+                "k--0--events.json",
+                "public, max-age=31536000",
+                Some("attachment; filename=\"k--0--events.json\""),
+                None,
+            ),
+            (
+                StatusCode::PARTIAL_CONTENT,
+                true,
+                "k--0--qcamera.ts",
+                "public, max-age=31536000",
+                Some("inline; filename=\"k--0--qcamera.ts\""),
+                Some("video/mp2t"),
+            ),
+            (
+                StatusCode::NOT_FOUND,
+                false,
+                "k--0--events.json",
+                "no-store",
+                None,
+                None,
+            ),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                false,
+                "k--0--qcamera.ts",
+                "no-store",
+                None,
+                None,
+            ),
+        ];
+
+        for (status, is_video, key, expected_cc, expected_disp, expected_ct) in cases {
+            let resp =
+                apply_asset_headers(Response::builder().status(status), status, is_video, key)
+                    .body(())
+                    .unwrap();
+            let hdr = |h| resp.headers().get(h).and_then(|v| v.to_str().ok());
+            assert_eq!(hdr(hyper::header::CACHE_CONTROL), Some(expected_cc));
+            assert_eq!(hdr(hyper::header::CONTENT_DISPOSITION), expected_disp);
+            assert_eq!(hdr(hyper::header::CONTENT_TYPE), expected_ct);
         }
     }
 }
