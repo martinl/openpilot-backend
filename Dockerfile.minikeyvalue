@@ -18,7 +18,9 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /usr/local/bin/mkv ./src
 # =============================================================================
 FROM nginx:stable-alpine AS runtime
 
-RUN apk upgrade --no-cache \
+ARG CACHE_BUST=dev
+
+RUN : "${CACHE_BUST}" && apk upgrade --no-cache \
     && addgroup -g 1000 -S mkv \
     && adduser -u 1000 -S -G mkv mkv \
     && mkdir -p /mkv /data /tmp/nginx \
