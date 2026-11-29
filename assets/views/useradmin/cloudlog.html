@@ -344,13 +344,14 @@
         }
         if (!msg) msg = '';
         const execInfo = log.exec_info || '';
+        const snippet = msg.substring(0, 120) + (msg.length > 120 ? '…' : '');
         tr.innerHTML = `
-          <td>${created}</td>
-          <td>${log._dongle_id || ''}</td>
-          <td>${log._branch || ''}</td>
-          <td>${log._module || ''}</td>
-          <td>${log.level || ''}</td>
-          <td>${msg.substring(0, 120)}${msg.length > 120 ? '…' : ''}${execInfo ? ' <span style="color:#b00;">[exec_info]</span>' : ''}</td>
+          <td>${escapeHtml(created)}</td>
+          <td>${escapeHtml(log._dongle_id || '')}</td>
+          <td>${escapeHtml(log._branch || '')}</td>
+          <td>${escapeHtml(log._module || '')}</td>
+          <td>${escapeHtml(log.level || '')}</td>
+          <td>${escapeHtml(snippet)}${execInfo ? ' <span style="color:#b00;">[exec_info]</span>' : ''}</td>
         `;
         // Add a hidden row for the raw log
         const rawTr = document.createElement('tr');
@@ -366,7 +367,7 @@
       // Display the number of results that are showing
       document.getElementById('resultCount').textContent = `Showing ${logs.length} results`;
       function escapeHtml(str) {
-        return str.replace(/[&<>"']/g, function(m) {
+        return String(str ?? '').replace(/[&<>"']/g, function(m) {
           return ({
             '&': '&amp;',
             '<': '&lt;',

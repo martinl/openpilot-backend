@@ -541,30 +541,11 @@ pub struct CloudlogAllQuery {
 pub async fn get_all_cloudlogs(
     auth: crate::middleware::auth::MyJWT,
     State(_ctx): State<AppContext>,
-    Query(mut query): Query<CloudlogAllQuery>,
+    Query(query): Query<CloudlogAllQuery>,
     Extension(manager): Extension<Arc<ConnectionManager>>,
 ) -> Result<impl IntoResponse, (StatusCode, &'static str)> {
-    // Only allow superusers for all-devices query
-    // Allow specific users to access all logs for FrogPilot-Testing branch or any branch that starts with "FrogPilot"
-    let frogai_id = Uuid::parse_str("f0b1a2c3-d4e5-6789-abcd-ef0123456789").unwrap();
-    let is_frogai = auth
-        .user_model
-        .as_ref()
-        .is_some_and(|u| u.identity == frogai_id);
     if let Some(user_model) = &auth.user_model {
-        if is_frogai {
-            if let Some(ref filter_branch) = query.branch {
-                if !filter_branch.starts_with("FrogPilot") {
-                    return Err((
-                        StatusCode::UNAUTHORIZED,
-                        "You are not authorized to access all cloudlogs",
-                    ));
-                }
-            } else {
-                // force the branch to be "FrogPilot-Testing" for FrogAI
-                query.branch = Some("FrogPilot-Testing".to_string());
-            }
-        } else if !user_model.superuser {
+        if !user_model.superuser {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 "You are not authorized to access all cloudlogs",

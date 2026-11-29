@@ -35,6 +35,40 @@ use tower_layer::Layer;
 
 pub const TEST_JWT_SECRET: &str = "AAAAAAAAAAAAAAAAAAAA";
 
+const TEST_EC_PKCS8_DER: &[u8] = &[
+    48, 129, 135, 2, 1, 0, 48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3,
+    1, 7, 4, 109, 48, 107, 2, 1, 1, 4, 32, 0, 159, 156, 243, 42, 150, 25, 167, 109, 167, 237, 113,
+    148, 235, 10, 17, 22, 45, 43, 66, 118, 86, 174, 240, 140, 6, 220, 5, 251, 237, 1, 89, 161, 68,
+    3, 66, 0, 4, 238, 228, 32, 161, 174, 169, 102, 252, 7, 162, 60, 36, 11, 44, 168, 88, 14, 34,
+    87, 232, 76, 122, 44, 172, 65, 42, 66, 170, 107, 175, 141, 229, 228, 143, 185, 145, 190, 27,
+    75, 208, 228, 1, 230, 39, 142, 51, 96, 137, 154, 138, 193, 138, 99, 184, 92, 53, 249, 124, 105,
+    103, 237, 205, 38, 140,
+];
+const TEST_EC_PUBLIC_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7uQgoa6pZvwHojwkCyyoWA4iV+hM\neiysQSpCqmuvjeXkj7mRvhtL0OQB5ieOM2CJmorBimO4XDX5fGln7c0mjA==\n-----END PUBLIC KEY-----\n";
+
+pub fn make_signed_pilotauth_uri(serial: &str) -> String {
+    let exp = jsonwebtoken::get_current_timestamp() as i64 + 3600;
+    let tok = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256),
+        &connect::controllers::v2::DeviceClaims {
+            register: true,
+            exp,
+        },
+        &jsonwebtoken::EncodingKey::from_ec_der(TEST_EC_PKCS8_DER),
+    )
+    .expect("sign test register_token");
+
+    let query = serde_urlencoded::to_string([
+        ("imei", "111111111111111"),
+        ("imei2", "222222222222222"),
+        ("serial", serial),
+        ("public_key", TEST_EC_PUBLIC_PEM),
+        ("register_token", tok.as_str()),
+    ])
+    .expect("encode pilotauth query");
+    format!("/v2/pilotauth?{query}")
+}
+
 /// Connects to `TEST_DATABASE_URL` and resets the schema via SeaORM migrations.
 /// Returns `None` when `TEST_DATABASE_URL` is unset so offline `cargo test` stays green.
 pub async fn connect_fresh_test_db() -> Option<DatabaseConnection> {

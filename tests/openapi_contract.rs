@@ -463,7 +463,7 @@ async fn comma_openapi_response_contracts() {
         ),
         (
             Method::POST,
-            "/v2/pilotauth?imei=111111111111111&imei2=222222222222222&serial=ser-oa&public_key=pub-oa&register_token=not-a-jwt".into(),
+            common::make_signed_pilotauth_uri("ser-oa"),
             "/v2/pilotauth",
             None,
         ),

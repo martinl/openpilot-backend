@@ -448,13 +448,26 @@ async fn v1_and_useradmin_endpoints_end_to_end() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
 
-    // v2 endpoints: pilotauth, user/token, auth/h/redirect, pilotpair error path
+    // v2 endpoints: pilotauth rejects unsigned register_token, accepts signed ES256 register_token
     let r = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/v2/pilotauth?imei=111111111111111&imei2=222222222222222&serial=ser-new&public_key=pub-pilotauth-2&register_token=not-a-jwt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(common::make_signed_pilotauth_uri("ser-new"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -515,6 +528,18 @@ async fn v1_and_useradmin_endpoints_end_to_end() {
         .clone()
         .oneshot(
             Request::builder()
+                .uri("/v2/auth/h/redirect?code=abc123&state=service,evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
                 .uri("/v2/auth/h/redirect?code=abc123")
                 .body(Body::empty())
                 .unwrap(),
@@ -553,6 +578,33 @@ async fn v1_and_useradmin_endpoints_end_to_end() {
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK, "failed on {uri}");
     }
+
+    // Params traversal attempt must return 400
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/params/?params=../../etc/passwd")
+                .header(header::AUTHORIZATION, &auth_header)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // Unauthenticated /stats/usage must return 401
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/stats/usage")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
     // Useradmin & stats HTML views
     for uri in ["/login", "/", "/cloudlogs", "/stats/usage"] {
