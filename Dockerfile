@@ -26,6 +26,7 @@ COPY openpilot/opendbc_repo/opendbc/car openpilot/opendbc_repo/opendbc/car
 COPY src/build.rs src/build.rs
 
 # Copy full source and build release binary
+COPY assets/views/ assets/views/
 COPY migration/ migration/
 COPY src/ src/
 
