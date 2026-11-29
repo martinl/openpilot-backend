@@ -88,6 +88,10 @@ capnpc = "0.25"
 
 [profile.dev]
 opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 
 [profile.release]
