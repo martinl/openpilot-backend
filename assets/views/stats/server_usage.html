@@ -461,10 +461,15 @@
                     </div>
                 </div>
 
+                {% if devices.total > 0 %}
+                {% set online_pct = (devices.online / devices.total * 100) | round %}
+                {% else %}
+                {% set online_pct = 0 %}
+                {% endif %}
                 <div class="progress-bar" style="margin-top: 16px;">
-                    <div class="progress-fill" style="background: var(--success); width: {{ (devices.online / devices.total * 100) }}%;"></div>
+                    <div class="progress-fill" style="background: var(--success); width: {{ online_pct }}%;"></div>
                 </div>
-                <div class="progress-text">{{ (devices.online / devices.total * 100) | round }}% devices online</div>
+                <div class="progress-text">{{ online_pct }}% devices online</div>
 
                 <div class="devices-grid">
                     <div class="device-stat">

@@ -490,19 +490,49 @@ pub mod controller {
                 pub tera: Arc<tera::Tera>,
             }
 
+            fn format_filesize(bytes: u64) -> String {
+                const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+                if bytes < 1024 {
+                    return format!("{bytes} B");
+                }
+                let mut val = bytes as f64;
+                let mut unit_idx = 0;
+                while val >= 1024.0 && unit_idx < UNITS.len() - 1 {
+                    val /= 1024.0;
+                    unit_idx += 1;
+                }
+                format!("{val:.1} {}", UNITS[unit_idx])
+            }
+
             impl TeraView {
                 pub fn build() -> Result<Self> {
-                    let mut tera = if std::path::Path::new("assets/views").exists() {
-                        tera::Tera::new("assets/views/**/*.html")?
-                    } else {
-                        tera::Tera::default()
-                    };
-                    tera.register_function(
-                        "t",
-                        |_: &std::collections::HashMap<String, tera::Value>| {
-                            Ok(tera::Value::String(String::new()))
-                        },
+                    let mut tera = tera::Tera::new();
+                    tera.register_filter(
+                        "filesizeformat",
+                        |bytes: u64, _: tera::Kwargs, _: &tera::State| format_filesize(bytes),
                     );
+                    tera.add_raw_templates([
+                        (
+                            "stats/server_usage.html",
+                            include_str!("../assets/views/stats/server_usage.html"),
+                        ),
+                        (
+                            "useradmin/cloudlog.html",
+                            include_str!("../assets/views/useradmin/cloudlog.html"),
+                        ),
+                        (
+                            "useradmin/login.html",
+                            include_str!("../assets/views/useradmin/login.html"),
+                        ),
+                        (
+                            "useradmin/template.html",
+                            include_str!("../assets/views/useradmin/template.html"),
+                        ),
+                        (
+                            "useradmin/ulog.html",
+                            include_str!("../assets/views/useradmin/ulog.html"),
+                        ),
+                    ])?;
                     Ok(Self {
                         tera: Arc::new(tera),
                     })
@@ -511,7 +541,7 @@ pub mod controller {
 
             impl ViewRenderer for TeraView {
                 fn render<S: Serialize>(&self, key: &str, data: S) -> Result<String> {
-                    let context = tera::Context::from_serialize(data)?;
+                    let context = tera::Context::from_serialize(&data)?;
                     Ok(self.tera.render(key, &context)?)
                 }
             }

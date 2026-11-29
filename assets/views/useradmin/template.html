@@ -1303,7 +1303,7 @@
     {% if dongle_id is defined and dongle_id %}
     <div class="results-banner">Show in Connect: <strong><a href="{{ frontend_url }}/{{ dongle_id }}/">{{ dongle_id }}</a></strong></div>
     {% endif %}
-    {% if devices.defined is defined %}
+    {% if devices and devices.defined %}
     <details>
       <summary>Devices</summary>
       <div class="tab-content">
@@ -1350,7 +1350,7 @@
       </div>
     </details>
     {% endif %}
-    {% if segments.defined is defined %}
+    {% if segments and segments.defined %}
     <details>
       <summary>Segments</summary>
       <div class="tab-content">
@@ -1392,7 +1392,7 @@
       </div>
     </details>
     {% endif %}
-    {% if routes.defined is defined %}
+    {% if routes and routes.defined %}
     <details>
       <summary>Routes</summary>
       <div class="tab-content">
@@ -1434,7 +1434,7 @@
       </div>
     </details>
     {% endif %}
-    {% if device_users.defined is defined %}
+    {% if device_users is defined and device_users %}
     <details>
       <summary>Authorized Users</summary>
       <div class="tab-content">
@@ -1462,7 +1462,7 @@
       </div>
     </details>
     {% endif %}
-    {% if bootlogs.defined is defined %}
+    {% if bootlogs and bootlogs.defined %}
     <details>
       <summary>Boot Logs</summary>
       <div class="tab-content">
@@ -1485,7 +1485,7 @@
       </div>
     </details>
     {% endif %}
-    {% if cloudlogs.defined %}
+    {% if cloudlogs and cloudlogs.defined %}
     <details>
       <summary>Cloud Logs Cache Summary</summary>
       <div class="tab-content">
