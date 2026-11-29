@@ -169,21 +169,80 @@ struct GenericResponse {
     message: String,
 }
 
+/// Verifies the caller is permitted to access a route: public routes are open to
+/// authenticated callers, while private routes require superuser, device ownership/share,
+/// or matching device identity.
+async fn authorize_route_access(
+    auth: &MyJWT,
+    db: &DatabaseConnection,
+    fullname: &str,
+) -> std::result::Result<(), (StatusCode, &'static str)> {
+    if RM::is_public(db, fullname).await.unwrap_or(false) {
+        return Ok(());
+    }
+    let dongle_id = fullname.split_once('|').map(|(d, _)| d).unwrap_or(fullname);
+    if let Some(ref user_model) = auth.user_model {
+        if user_model.superuser
+            || DM::ensure_user_device(db, user_model.id, dongle_id)
+                .await
+                .is_ok()
+        {
+            return Ok(());
+        }
+        return Err((StatusCode::FORBIDDEN, "Not authorized for this route"));
+    }
+    if let Some(ref device_model) = auth.device_model {
+        if device_model.dongle_id == dongle_id {
+            return Ok(());
+        }
+        return Err((StatusCode::FORBIDDEN, "Device mismatch"));
+    }
+    Err((StatusCode::UNAUTHORIZED, "Unauthorized"))
+}
+
+/// Verifies the caller is permitted to access or mutate a device: a device JWT must
+/// match `dongle_id`, while user JWTs require ownership/authorization (or superuser).
+async fn authorize_device_access(
+    auth: &MyJWT,
+    db: &DatabaseConnection,
+    dongle_id: &str,
+) -> std::result::Result<DM, (StatusCode, &'static str)> {
+    if let Some(ref device_model) = auth.device_model {
+        if device_model.dongle_id != dongle_id {
+            return Err((StatusCode::FORBIDDEN, "Device mismatch"));
+        }
+        return Ok(device_model.clone());
+    }
+    if let Some(ref user_model) = auth.user_model {
+        if user_model.superuser {
+            return DM::find_device(db, dongle_id)
+                .await
+                .map_err(|_| (StatusCode::NOT_FOUND, "Device not found"));
+        }
+        return DM::ensure_user_device(db, user_model.id, dongle_id)
+            .await
+            .map_err(|_| (StatusCode::FORBIDDEN, "Not authorized for this device"));
+    }
+    Err((StatusCode::UNAUTHORIZED, "Unauthorized"))
+}
+
 pub async fn get_route_files(
     auth: MyJWT,
     State(ctx): State<AppContext>,
     Path(route_id): Path<String>,
     Extension(client): Extension<Client>,
 ) -> impl IntoResponse {
-    // Do not need to check for data ownership because its done when you try to fetch the data
+    if let Err(err_resp) = authorize_route_access(&auth, &ctx.db, &route_id).await {
+        return Ok(err_resp.into_response());
+    }
+
     let jwt_secret = ctx.config.get_jwt_config()?;
     if let Ok(token) = jwt::JWT::new(&jwt_secret.secret)
         .generate_token(&(3600 * 24_u64), auth.claims.identity.clone())
     {
-        println!("Fetching files for Route ID: {}", route_id);
         let response = get_links_for_route(&route_id, &client, &token).await;
         match response {
-            Ok((_status, body)) => Ok(format::json(body)),
+            Ok((_status, body)) => format::json(body),
             Err(_) => unauthorized("err"),
         }
     } else {
@@ -202,6 +261,9 @@ async fn get_camera_stream<F>(
 where
     F: FnMut(&mut SM) -> Option<(String, f64)> + Send,
 {
+    if let Err(err_resp) = authorize_route_access(&auth, &ctx.db, &canonical_route_name).await {
+        return Ok(err_resp.into_response());
+    }
     let mut segment_models = SM::find_segments_by_route(&ctx.db, &canonical_route_name).await?;
     segment_models.retain(|segment| match url_field {
         "qcam_url" => !segment.qcam_url.is_empty(),
@@ -277,8 +339,9 @@ async fn get_qcam_stream(
 async fn get_share_signature(
     auth: MyJWT,
     State(ctx): State<AppContext>,
-    Path(_fullname): Path<String>,
+    Path(fullname): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, &'static str)> {
+    authorize_route_access(&auth, &ctx.db, &fullname).await?;
     let jwt_secret = ctx
         .config
         .get_jwt_config()
@@ -555,14 +618,9 @@ async fn device_info(
     State(ctx): State<AppContext>,
     Path(dongle_id): Path<String>,
 ) -> Result<Response> {
-    let device = if let Some(user_model) = auth.user_model {
-        if !user_model.superuser {
-            DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await? // Returns error if not found
-        } else {
-            DM::find_device(&ctx.db, &dongle_id).await?
-        }
-    } else {
-        auth.device_model.unwrap()
+    let device = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return Ok(err_resp.into_response()),
     };
 
     format::json(DeviceInfoResponse {
@@ -1070,15 +1128,11 @@ async fn set_destination(
 ) -> impl IntoResponse {
     use crate::controllers::ws::JsonRpcRequest;
 
-    let mut active_device;
-    if let Some(device_model) = auth.device_model {
-        active_device = device_model.into_active_model();
-    } else if let Some(user_model) = auth.user_model {
-        let device_model = DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await?;
-        active_device = device_model.into_active_model();
-    } else {
-        return Ok((StatusCode::UNAUTHORIZED, "Unauthorized").into_response());
-    }
+    let device_model = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return Ok(err_resp.into_response()),
+    };
+    let mut active_device = device_model.into_active_model();
 
     let msg = JsonRpcRequest {
         method: "setNavDestination".to_string(),
@@ -1160,26 +1214,13 @@ async fn get_next_destination(
     State(ctx): State<AppContext>,
     Path(dongle_id): Path<String>,
 ) -> impl IntoResponse {
-    let (device_model, consume) = if let Some(device_model) = auth.device_model {
-        // Never consume on read — only DELETE /next clears the active destination.
-        // Consuming on GET caused the device to self-clear its route 15 s after receiving it.
-        (device_model, false)
-    } else if let Some(user_model) = auth.user_model {
-        let device_model = if !user_model.superuser {
-            match DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await {
-                Ok(d) => d,
-                Err(_) => return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response(),
-            }
-        } else {
-            match DM::find_device(&ctx.db, &dongle_id).await {
-                Ok(d) => d,
-                Err(_) => return (StatusCode::NOT_FOUND, "Device not found").into_response(),
-            }
-        };
-        (device_model, false)
-    } else {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    // Never consume on read — only DELETE /next clears the active destination.
+    // Consuming on GET caused the device to self-clear its route 15 s after receiving it.
+    let device_model = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return err_resp.into_response(),
     };
+    let consume = false;
 
     if let Some(locations_json) = device_model.locations.as_ref() {
         let mut locations: Vec<SavedLocation> =
@@ -1246,16 +1287,11 @@ async fn put_locations(
     Path(dongle_id): Path<String>,
     Json(destination): Json<PutSavedLocation>,
 ) -> Result<Response, crate::loco_rs::Error> {
-    let mut active_device;
-
-    if let Some(device_model) = auth.device_model {
-        active_device = device_model.into_active_model();
-    } else if let Some(user_model) = auth.user_model {
-        let device_model = DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await?;
-        active_device = device_model.into_active_model();
-    } else {
-        return Ok((StatusCode::UNAUTHORIZED, "Unauthorized").into_response());
-    }
+    let device_model = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return Ok(err_resp.into_response()),
+    };
+    let mut active_device = device_model.into_active_model();
 
     // Deserialize the current locations
     let mut locations: Vec<SavedLocation> =
@@ -1323,21 +1359,12 @@ async fn get_locations(
     State(ctx): State<AppContext>,
     Path(dongle_id): Path<String>,
 ) -> Result<Response> {
-    if let Some(device_model) = auth.device_model {
-        let locations = device_model.locations.unwrap_or_default();
-        Ok((StatusCode::OK, Json(locations)).into_response())
-    } else if let Some(user_model) = auth.user_model {
-        let device_model = if !user_model.superuser {
-            DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await?
-        } else {
-            DM::find_device(&ctx.db, &dongle_id).await?
-        };
-
-        let locations: Value = device_model.locations.unwrap_or_default();
-        Ok((StatusCode::OK, Json(locations)).into_response())
-    } else {
-        Ok((StatusCode::NO_CONTENT, format::json("")).into_response())
-    }
+    let device_model = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return Ok(err_resp.into_response()),
+    };
+    let locations: Value = device_model.locations.unwrap_or_default();
+    Ok((StatusCode::OK, Json(locations)).into_response())
 }
 
 #[derive(Serialize)]
@@ -1408,20 +1435,11 @@ async fn delete_location(
     Path(dongle_id): Path<String>,
     Json(payload): Json<DeleteLocation>,
 ) -> Result<Response, crate::loco_rs::Error> {
-    let mut active_device;
-
-    if let Some(device_model) = auth.device_model {
-        active_device = device_model.into_active_model();
-    } else if let Some(user_model) = auth.user_model {
-        let device_model = if !user_model.superuser {
-            DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await?
-        } else {
-            DM::find_device(&ctx.db, &dongle_id).await?
-        };
-        active_device = device_model.into_active_model();
-    } else {
-        return Ok((StatusCode::UNAUTHORIZED, "Unauthorized").into_response());
-    }
+    let device_model = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return Ok(err_resp.into_response()),
+    };
+    let mut active_device = device_model.into_active_model();
 
     // Deserialize the current locations
     let mut locations: Vec<SavedLocation> =
@@ -1471,19 +1489,11 @@ async fn clear_nav_destination(
 ) -> Result<Response, crate::loco_rs::Error> {
     use crate::controllers::ws::JsonRpcRequest;
 
-    let mut active_device;
-    if let Some(device_model) = auth.device_model {
-        active_device = device_model.into_active_model();
-    } else if let Some(user_model) = auth.user_model {
-        let device_model = if !user_model.superuser {
-            DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id).await?
-        } else {
-            DM::find_device(&ctx.db, &dongle_id).await?
-        };
-        active_device = device_model.into_active_model();
-    } else {
-        return Ok((StatusCode::UNAUTHORIZED, "Unauthorized").into_response());
-    }
+    let device_model = match authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        Ok(d) => d,
+        Err(err_resp) => return Ok(err_resp.into_response()),
+    };
+    let mut active_device = device_model.into_active_model();
 
     let mut locations: Vec<SavedLocation> =
         if let Some(locations_json) = active_device.locations.as_ref() {
@@ -1551,13 +1561,8 @@ async fn set_nav_favorite(
 ) -> Result<Response, crate::loco_rs::Error> {
     use crate::controllers::ws::JsonRpcRequest;
 
-    if auth.user_model.is_none() && auth.device_model.is_none() {
-        return Ok((StatusCode::UNAUTHORIZED, "Unauthorized").into_response());
-    }
-    if let Some(ref user) = auth.user_model {
-        if !user.superuser {
-            DM::ensure_user_device(&ctx.db, user.id, &dongle_id).await?;
-        }
+    if let Err(err_resp) = authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        return Ok(err_resp.into_response());
     }
 
     let msg = JsonRpcRequest {

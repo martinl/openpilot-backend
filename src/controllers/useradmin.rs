@@ -124,6 +124,17 @@ pub async fn onebox_handler(
     } else {
         dongle_id = "".to_string();
     }
+
+    // SEC-07: non-superusers may only view data for devices they own or are authorized on.
+    if !dongle_id.is_empty()
+        && !user_model.superuser
+        && DM::ensure_user_device(&ctx.db, user_model.id, &dongle_id)
+            .await
+            .is_err()
+    {
+        return unauthorized("Not authorized for this device");
+    }
+
     let api_endpoint: String = env::var("API_ENDPOINT").expect("API_ENDPOINT env variable not set");
     let ws_endpoint: String = env::var("WS_ENDPOINT").expect("WS_ENDPOINT env variable not set");
     let frontend_url: String = env::var("FRONTEND_URL")
