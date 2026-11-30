@@ -189,6 +189,21 @@ async fn connectdata_downloads_range_and_delete_route_end_to_end() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
+    // Media-scoped ?sig= must work on legacy /connectdata/qcam/{dongle}/{ts}/{seg}/qcamera.ts HLS segments
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/connectdata/qcam/{dongle_id}/{ts}/0/qcamera.ts?sig={media_sig}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
     // Authenticated file download with Range header -> 206 Partial Content
     let range_resp = app
         .clone()

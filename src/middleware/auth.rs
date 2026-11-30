@@ -199,12 +199,14 @@ fn scope_allows_path(scope: Option<&str>, path: &str) -> bool {
         return true;
     };
     if let Some(dongle) = scope.strip_prefix("media:") {
-        let connectdata_prefix = format!("/connectdata/{dongle}/");
-        let download_prefix = format!("/connectdata/download/{dongle}/");
+        let direct_prefix = format!("/connectdata/{dongle}/");
+        let typed_prefix = ["qcam", "fcam", "dcam", "ecam", "download"]
+            .into_iter()
+            .any(|kind| path.starts_with(&format!("/connectdata/{kind}/{dongle}/")));
         let route_prefix_raw = format!("/v1/route/{dongle}|");
         let route_prefix_encoded = format!("/v1/route/{dongle}%7C");
-        return path.starts_with(&connectdata_prefix)
-            || path.starts_with(&download_prefix)
+        return path.starts_with(&direct_prefix)
+            || typed_prefix
             || ((path.starts_with(&route_prefix_raw) || path.starts_with(&route_prefix_encoded))
                 && path.ends_with("/qcamera.m3u8"));
     }
@@ -458,6 +460,22 @@ mod tests {
         assert!(scope_allows_path(
             Some("media:abc123"),
             "/connectdata/download/abc123/ts/fcameras"
+        ));
+        assert!(scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/qcam/abc123/2024-01-01--00-00-00/0/qcamera.ts"
+        ));
+        assert!(scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/fcam/abc123/2024-01-01--00-00-00/0/fcamera.hevc"
+        ));
+        assert!(!scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/delete/abc123"
+        ));
+        assert!(!scope_allows_path(
+            Some("media:abc123"),
+            "/connectdata/qcam/other99/2024-01-01--00-00-00/0/qcamera.ts"
         ));
         assert!(scope_allows_path(
             Some("media:abc123"),
