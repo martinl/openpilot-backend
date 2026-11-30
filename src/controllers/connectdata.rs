@@ -154,7 +154,7 @@ fn apply_asset_headers(
                 hyper::header::CONTENT_DISPOSITION,
                 format!("{disp}; filename=\"{lookup_key}\""),
             )
-            .header(hyper::header::CACHE_CONTROL, "public, max-age=31536000")
+            .header(hyper::header::CACHE_CONTROL, "private, max-age=31536000")
     } else {
         builder.header(hyper::header::CACHE_CONTROL, "no-store")
     }
@@ -195,34 +195,96 @@ pub async fn is_owner(
     false
 }
 
+/// Authorizes access to route-derived files (`coords.json`, `events.json`, `sprite.jpg`).
+/// Public routes allow anonymous access; private routes require a valid JWT for a
+/// superuser, device owner/authorized user, or the matching device.
+async fn authorize_derived_download(
+    auth: Option<crate::middleware::auth::MyJWT>,
+    db: &DatabaseConnection,
+    dongle_id: &str,
+    canonical_route_name: &str,
+    segment: &str,
+    file_suffix: &str,
+) -> Result<String, (StatusCode, &'static str)> {
+    let route_ts = canonical_route_name
+        .strip_prefix(dongle_id)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .unwrap_or(canonical_route_name);
+    let fullname = format!("{dongle_id}|{route_ts}");
+    let public = RM::is_public(db, &fullname).await.unwrap_or(false);
+    if !public {
+        let auth = auth.ok_or((StatusCode::UNAUTHORIZED, "Authentication required"))?;
+        let superuser = auth.user_model.as_ref().is_some_and(|u| u.superuser);
+        let owner = is_owner(&auth, db, dongle_id).await;
+        let device_match = auth
+            .device_model
+            .as_ref()
+            .is_some_and(|d| d.dongle_id == dongle_id);
+        if !superuser && !owner && !device_match {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "You are not authorized to access this route",
+            ));
+        }
+    }
+    Ok(format!("{canonical_route_name}--{segment}--{file_suffix}"))
+}
+
 pub async fn events_download(
-    Path((_dongle_id, canonical_route_name, segment)): Path<(String, String, String)>,
-    State(_ctx): State<AppContext>,
+    auth: Option<crate::middleware::auth::MyJWT>,
+    Path((dongle_id, canonical_route_name, segment)): Path<(String, String, String)>,
+    State(ctx): State<AppContext>,
     Extension(client): Extension<reqwest::Client>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let lookup_key = format!("{canonical_route_name}--{segment}--events.json"); // canonical_route_name include dongleid already
-    return asset_download(lookup_key, &client, headers).await;
+    let lookup_key = authorize_derived_download(
+        auth,
+        &ctx.db,
+        &dongle_id,
+        &canonical_route_name,
+        &segment,
+        "events.json",
+    )
+    .await?;
+    asset_download(lookup_key, &client, headers).await
 }
 
 pub async fn coords_download(
-    Path((_dongle_id, canonical_route_name, segment)): Path<(String, String, String)>,
-    State(_ctx): State<AppContext>,
+    auth: Option<crate::middleware::auth::MyJWT>,
+    Path((dongle_id, canonical_route_name, segment)): Path<(String, String, String)>,
+    State(ctx): State<AppContext>,
     Extension(client): Extension<reqwest::Client>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let lookup_key = format!("{canonical_route_name}--{segment}--coords.json"); // canonical_route_name include dongleid already
-    return asset_download(lookup_key, &client, headers).await;
+    let lookup_key = authorize_derived_download(
+        auth,
+        &ctx.db,
+        &dongle_id,
+        &canonical_route_name,
+        &segment,
+        "coords.json",
+    )
+    .await?;
+    asset_download(lookup_key, &client, headers).await
 }
 
 pub async fn sprite_download(
-    Path((_dongle_id, canonical_route_name, segment)): Path<(String, String, String)>,
-    State(_ctx): State<AppContext>,
+    auth: Option<crate::middleware::auth::MyJWT>,
+    Path((dongle_id, canonical_route_name, segment)): Path<(String, String, String)>,
+    State(ctx): State<AppContext>,
     Extension(client): Extension<reqwest::Client>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let lookup_key = format!("{canonical_route_name}--{segment}--sprite.jpg"); // canonical_route_name include dongleid already
-    return asset_download(lookup_key, &client, headers).await;
+    let lookup_key = authorize_derived_download(
+        auth,
+        &ctx.db,
+        &dongle_id,
+        &canonical_route_name,
+        &segment,
+        "sprite.jpg",
+    )
+    .await?;
+    asset_download(lookup_key, &client, headers).await
 }
 
 pub async fn auth_file_download(
@@ -1105,7 +1167,7 @@ mod tests {
                 StatusCode::OK,
                 false,
                 "k--0--events.json",
-                "public, max-age=31536000",
+                "private, max-age=31536000",
                 Some("attachment; filename=\"k--0--events.json\""),
                 None,
             ),
@@ -1113,7 +1175,7 @@ mod tests {
                 StatusCode::PARTIAL_CONTENT,
                 true,
                 "k--0--qcamera.ts",
-                "public, max-age=31536000",
+                "private, max-age=31536000",
                 Some("inline; filename=\"k--0--qcamera.ts\""),
                 Some("video/mp2t"),
             ),
