@@ -83,7 +83,7 @@ tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 capnp = "0.25"
-capnpc = "0.25"
+capnpc = "0.28"
 # release with optimizations and no debug info
 
 [profile.dev]
