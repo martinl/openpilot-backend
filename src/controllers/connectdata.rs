@@ -25,6 +25,14 @@ use tempfile::NamedTempFile;
 use super::ws::ConnectionManager;
 use chrono::{Datelike, TimeZone, Timelike, Utc};
 
+static FFMPEG_SEM: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+
+async fn cleanup_temp_files(input_path: &std::path::Path, output_path: &std::path::Path) {
+    let _ = tokio::fs::remove_file(input_path).await;
+    let _ = tokio::fs::remove_file(output_path).await;
+}
+
 #[derive(Deserialize)]
 pub struct UlogQuery {
     pub url: String,
@@ -986,19 +994,55 @@ pub async fn download_stitched_video(
         )
     })?;
 
-    // 2) Convert with ffmpeg CLI in a blocking thread
+    // 2) Convert with ffmpeg CLI in a bounded blocking task
+    let permit = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        Arc::clone(&FFMPEG_SEM).acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => {
+            cleanup_temp_files(&input_path, &output_path).await;
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Remux semaphore closed"));
+        }
+        Err(_) => {
+            cleanup_temp_files(&input_path, &output_path).await;
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Video remux queue is busy; please retry",
+            ));
+        }
+    };
+
     let input_path_for_task = input_path.clone();
     let output_path_for_task = output_path.clone();
 
-    tokio::task::spawn_blocking(move || {
-        remux_hevc_to_mp4(&input_path_for_task, &output_path_for_task, input_fps)
-    })
-    .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Video remux task failed"))?
-    .map_err(|e| {
-        tracing::error!(error = %e, "hevc->mp4 remux failed");
-        (StatusCode::INTERNAL_SERVER_ERROR, "Failed to remux video")
-    })?;
+    let remux_result = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            remux_hevc_to_mp4(&input_path_for_task, &output_path_for_task, input_fps)
+        }),
+    )
+    .await;
+
+    match remux_result {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            cleanup_temp_files(&input_path, &output_path).await;
+            tracing::error!(error = %e, "hevc->mp4 remux failed");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Failed to remux video"));
+        }
+        Ok(Err(_)) => {
+            cleanup_temp_files(&input_path, &output_path).await;
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "Video remux task failed"));
+        }
+        Err(_) => {
+            cleanup_temp_files(&input_path, &output_path).await;
+            return Err((StatusCode::GATEWAY_TIMEOUT, "Video remux timed out"));
+        }
+    }
 
     // 3) Stream the finished MP4 back
     let file = tokio::fs::File::open(&output_path).await.map_err(|_| {

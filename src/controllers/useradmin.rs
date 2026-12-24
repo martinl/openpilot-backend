@@ -316,7 +316,7 @@ pub async fn qlog_render(
     let stream_reader = StreamReader::new(bytes_stream);
 
     let file_name = params.url.clone();
-    let mut decoder: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> =
+    let decoder: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> =
         if file_name.ends_with(".bz2") {
             Box::pin(bufread::BzDecoder::new(stream_reader))
         } else if file_name.ends_with(".zst") {
@@ -327,10 +327,17 @@ pub async fn qlog_render(
             ));
         };
 
+    const MAX_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+    let mut capped_decoder = tokio::io::AsyncReadExt::take(decoder, MAX_DECOMPRESSED_BYTES + 1);
     let mut decompressed_data = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut decoder, &mut decompressed_data)
+    tokio::io::AsyncReadExt::read_to_end(&mut capped_decoder, &mut decompressed_data)
         .await
         .map_err(|e| Error::Message(e.to_string()))?;
+    if decompressed_data.len() as u64 > MAX_DECOMPRESSED_BYTES {
+        return Err(Error::Message(
+            "Decompressed log exceeds 128 MiB limit".to_string(),
+        ));
+    }
 
     let mut reader = std::io::Cursor::new(decompressed_data);
     let reader_options = capnp::message::ReaderOptions::default();

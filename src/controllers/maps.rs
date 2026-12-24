@@ -58,8 +58,33 @@ static GLOBAL_MONTHLY_LIMITER: Lazy<Arc<DefaultDirectRateLimiter>> = Lazy::new(|
     ))
 });
 
-static USER_LIMITERS: Lazy<DashMap<String, Arc<DefaultDirectRateLimiter>>> =
+const MAX_USER_LIMITERS: usize = 10_000;
+const USER_LIMITER_TTL: Duration = Duration::from_secs(60 * 60 * 24);
+
+static USER_LIMITERS: Lazy<DashMap<String, (Arc<DefaultDirectRateLimiter>, std::time::Instant)>> =
     Lazy::new(DashMap::new);
+
+fn get_or_insert_user_limiter(identity: &str) -> Arc<DefaultDirectRateLimiter> {
+    let now = std::time::Instant::now();
+    if let Some(mut entry) = USER_LIMITERS.get_mut(identity) {
+        entry.1 = now;
+        return entry.0.clone();
+    }
+    if USER_LIMITERS.len() >= MAX_USER_LIMITERS {
+        USER_LIMITERS.retain(|_, (_, last_seen)| {
+            now.saturating_duration_since(*last_seen) < USER_LIMITER_TTL
+        });
+        if USER_LIMITERS.len() >= MAX_USER_LIMITERS {
+            USER_LIMITERS.clear();
+        }
+    }
+    USER_LIMITERS
+        .entry(identity.to_string())
+        .or_insert_with(|| (Arc::new(build_user_limiter()), now))
+        .value()
+        .0
+        .clone()
+}
 
 fn build_user_limiter() -> DefaultDirectRateLimiter {
     DefaultDirectRateLimiter::new(
@@ -123,11 +148,7 @@ pub async fn proxy_mapbox(
 ) -> Result<Response, ErrorResponse> {
     tracing::trace!("Proxying request to Mapbox API: {}", uri);
 
-    let user_limiter = USER_LIMITERS
-        .entry(auth.claims.identity.clone())
-        .or_insert_with(|| Arc::new(build_user_limiter()))
-        .value()
-        .clone();
+    let user_limiter = get_or_insert_user_limiter(&auth.claims.identity);
 
     if user_limiter.check().is_err() {
         tracing::trace!(
@@ -240,5 +261,12 @@ mod tests {
     fn user_rate_limiter_allows_initial_requests() {
         let limiter = build_user_limiter();
         assert!(limiter.check().is_ok());
+    }
+
+    #[test]
+    fn get_or_insert_user_limiter_reuses_entry_for_identity() {
+        let first = get_or_insert_user_limiter("maps-test-user");
+        let second = get_or_insert_user_limiter("maps-test-user");
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

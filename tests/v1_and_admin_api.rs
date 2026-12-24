@@ -662,6 +662,48 @@ async fn v1_and_useradmin_endpoints_end_to_end() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/route/{private_fullname}"))
+                .header(header::AUTHORIZATION, &guest_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/v1/route/{private_fullname}"))
+                .header(header::AUTHORIZATION, &guest_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"is_public":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(!RM::is_public(&db, &private_fullname).await.unwrap_or(true));
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/devices/{dongle_id}/routes/preserved"))
+                .header(header::AUTHORIZATION, &guest_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
     // 3. Device JWT calling another device's navigation endpoint -> 403
     let device_token = connect::middleware::jwt::JWT::new(common::TEST_JWT_SECRET)
         .generate_token(&3600, dongle_id.clone())
@@ -674,6 +716,21 @@ async fn v1_and_useradmin_endpoints_end_to_end() {
                 .uri("/v1/navigation/0000000000000000/next")
                 .header(header::AUTHORIZATION, &device_auth)
                 .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/v1/route/0000000000000000|2024-02-05--17-00-00")
+                .header(header::AUTHORIZATION, &device_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"is_public":true}"#))
                 .unwrap(),
         )
         .await

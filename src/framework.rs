@@ -205,6 +205,10 @@ pub mod config {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "4MqUawV3XQUNLNa575gC".to_string());
 
+            if !cfg!(test) && *env != super::environment::Environment::Test {
+                validate_server_secret(&secret);
+            }
+
             Self {
                 jwt: JWTConfig {
                     secret,
@@ -218,6 +222,21 @@ pub mod config {
         pub fn get_jwt_config(&self) -> super::Result<&JWTConfig> {
             Ok(&self.jwt)
         }
+    }
+
+    pub(super) fn validate_server_secret(secret: &str) {
+        assert!(
+            secret != "4MqUawV3XQUNLNa575gC",
+            "SERVER_SECRET must be set to a unique secret in non-test environments"
+        );
+        let decoded_len =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, secret.trim())
+                .map(|bytes| bytes.len())
+                .unwrap_or_else(|_| secret.trim().len());
+        assert!(
+            decoded_len >= 32,
+            "SERVER_SECRET must provide at least 32 bytes of entropy (got {decoded_len})"
+        );
     }
 }
 
@@ -868,7 +887,7 @@ pub mod boot {
                 tracing::info_span!(
                     "http_request",
                     method = %request.method(),
-                    uri = %request.uri(),
+                    uri = %request.uri().path(),
                     request_id = %request_id,
                 )
             },
@@ -990,7 +1009,8 @@ pub mod boot {
 
         router = H::after_routes(router, &app_context).await?;
         router = router
-            .layer(DefaultBodyLimit::max(500 * 1024 * 1024))
+            .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+            .layer(axum::middleware::from_fn(security_headers_middleware))
             .layer(build_cors_layer())
             .layer(CatchPanicLayer::new());
         router = apply_request_id_and_trace(router);
@@ -1000,6 +1020,26 @@ pub mod boot {
             router: Some(router),
             processor: Some(processor),
         })
+    }
+
+    pub(super) async fn security_headers_middleware(
+        request: axum::http::Request<axum::body::Body>,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        let mut response = next.run(request).await;
+        let headers = response.headers_mut();
+        headers
+            .entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+            .or_insert_with(|| axum::http::HeaderValue::from_static("nosniff"));
+        headers
+            .entry(axum::http::header::X_FRAME_OPTIONS)
+            .or_insert_with(|| axum::http::HeaderValue::from_static("DENY"));
+        headers
+            .entry(axum::http::header::REFERRER_POLICY)
+            .or_insert_with(|| {
+                axum::http::HeaderValue::from_static("strict-origin-when-cross-origin")
+            });
+        response
     }
 }
 
@@ -1408,6 +1448,51 @@ mod tests {
             Some(v) => env::set_var("SERVER_SECRET", v),
             None => env::remove_var("SERVER_SECRET"),
         }
+    }
+
+    #[test]
+    fn validate_server_secret_accepts_32_byte_base64_and_rejects_default() {
+        config::validate_server_secret("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    }
+
+    #[test]
+    #[should_panic(expected = "SERVER_SECRET must be set to a unique secret")]
+    fn validate_server_secret_panics_on_default_secret() {
+        config::validate_server_secret("4MqUawV3XQUNLNa575gC");
+    }
+
+    #[test]
+    #[should_panic(expected = "at least 32 bytes of entropy")]
+    fn validate_server_secret_panics_on_short_secret() {
+        config::validate_server_secret("c2hvcnQ=");
+    }
+
+    #[tokio::test]
+    async fn security_headers_middleware_sets_expected_defaults() {
+        use axum::{routing::get, Router};
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route("/ok", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(boot::security_headers_middleware));
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/ok")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(
+            resp.headers().get("referrer-policy").unwrap(),
+            "strict-origin-when-cross-origin"
+        );
     }
 
     struct DummyTask;

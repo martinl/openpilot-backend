@@ -9,12 +9,84 @@ use crate::{
     },
 };
 use axum::{
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
 };
 use bytes::BytesMut;
 use futures::StreamExt;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use regex::Regex;
+use std::{
+    sync::LazyLock,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+const UPLOAD_BODY_LIMIT: usize = 500 * 1024 * 1024;
+
+static DONGLE_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^{}$", common::re::DONGLE_ID)).unwrap());
+static ROUTE_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^(?:{})$", common::re::ROUTE_NAME)).unwrap());
+static NUMBER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^{}$", common::re::NUMBER)).unwrap());
+static UPLOAD_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:rlog\.(?:bz2|zst)|qlog\.(?:bz2|zst)|qcamera\.ts|fcamera\.hevc|dcamera\.hevc|ecamera\.hevc)$")
+        .unwrap()
+});
+static SAFE_TOKEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]{1,128}$").unwrap());
+
+fn is_safe_segment_token(value: &str) -> bool {
+    SAFE_TOKEN_RE.is_match(value) && !value.contains("..")
+}
+
+fn validate_driving_log_params(
+    dongle_id: &str,
+    timestamp: &str,
+    segment: &str,
+    file: &str,
+) -> bool {
+    DONGLE_ID_RE.is_match(dongle_id)
+        && ROUTE_NAME_RE.is_match(timestamp)
+        && NUMBER_RE.is_match(segment)
+        && UPLOAD_FILE_RE.is_match(file)
+}
+
+async fn read_upload_body(
+    body: axum::body::Body,
+    upload_tracker: &UploadTracker,
+    upload_id: &str,
+    start: Instant,
+    max_bytes: usize,
+) -> std::result::Result<bytes::Bytes, (StatusCode, &'static str)> {
+    let mut buffer = BytesMut::new();
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(data) => {
+                if buffer.len().saturating_add(data.len()) > max_bytes {
+                    tracing::warn!(
+                        "Upload exceeded max size of {} bytes after {:.2?}",
+                        max_bytes,
+                        start.elapsed()
+                    );
+                    return Err((StatusCode::PAYLOAD_TOO_LARGE, "Upload exceeds maximum size"));
+                }
+                upload_tracker.add_bytes(upload_id, data.len());
+                buffer.extend_from_slice(&data);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Error reading request body after {} bytes in {:.2?}: {}",
+                    buffer.len(),
+                    start.elapsed(),
+                    e
+                );
+                return Err((StatusCode::BAD_REQUEST, "Error reading request body"));
+            }
+        }
+    }
+    Ok(buffer.freeze())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UploadAuthError {
@@ -69,6 +141,9 @@ pub async fn upload_bootlogs(
     body: axum::body::Body,
 ) -> Result<(StatusCode, &'static str)> {
     enforce_upload_auth(&auth, &dongle_id)?;
+    if !DONGLE_ID_RE.is_match(&dongle_id) || !is_safe_segment_token(&file) {
+        return crate::loco_rs::controller::bad_request("Invalid bootlog upload path");
+    }
     let file_key = format!("{}_boot_{}", dongle_id, file);
     let _upload_guard = ActiveUploadGuard::new(
         upload_tracker.clone(),
@@ -83,27 +158,12 @@ pub async fn upload_bootlogs(
     let full_url = common::mkv_helpers::get_mkv_file_url(&file_key);
 
     let start = Instant::now();
-    let mut buffer = BytesMut::new();
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(data) => {
-                upload_tracker.add_bytes(&upload_id, data.len());
-                buffer.extend_from_slice(&data);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Error reading request body after {} bytes in {:.2?}: {}",
-                    buffer.len(),
-                    start.elapsed(),
-                    e
-                );
-                return Ok((StatusCode::BAD_REQUEST, "Error reading request body"));
-            }
-        }
-    }
+    let data =
+        match read_upload_body(body, &upload_tracker, &upload_id, start, UPLOAD_BODY_LIMIT).await {
+            Ok(data) => data,
+            Err(err) => return Ok(err),
+        };
     drop(_upload_guard);
-    let data = buffer.freeze();
     let data_len = data.len() as i64;
     tracing::info!("File `{}` received is {} bytes", full_url, data.len());
 
@@ -183,6 +243,13 @@ pub async fn upload_crash(
     body: axum::body::Body,
 ) -> Result<(StatusCode, &'static str)> {
     enforce_upload_auth(&auth, &dongle_id)?;
+    if !DONGLE_ID_RE.is_match(&dongle_id)
+        || !is_safe_segment_token(&id)
+        || !is_safe_segment_token(&commit)
+        || !is_safe_segment_token(&name)
+    {
+        return crate::loco_rs::controller::bad_request("Invalid crash upload path");
+    }
     let file_key = format!("{}_crash_{}_{}_{}", dongle_id, id, commit, name);
     let _upload_guard = ActiveUploadGuard::new(
         upload_tracker.clone(),
@@ -197,27 +264,12 @@ pub async fn upload_crash(
     let full_url = common::mkv_helpers::get_mkv_file_url(&file_key);
 
     let start = Instant::now();
-    let mut buffer = BytesMut::new();
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(data) => {
-                upload_tracker.add_bytes(&upload_id, data.len());
-                buffer.extend_from_slice(&data);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Error reading request body after {} bytes in {:.2?}: {}",
-                    buffer.len(),
-                    start.elapsed(),
-                    e
-                );
-                return Ok((StatusCode::BAD_REQUEST, "Error reading request body"));
-            }
-        }
-    }
+    let data =
+        match read_upload_body(body, &upload_tracker, &upload_id, start, UPLOAD_BODY_LIMIT).await {
+            Ok(data) => data,
+            Err(err) => return Ok(err),
+        };
     drop(_upload_guard);
-    let data = buffer.freeze();
     let data_len = data.len() as i64;
     tracing::info!("File `{}` received is {} bytes", full_url, data.len());
 
@@ -275,6 +327,9 @@ pub async fn upload_driving_logs(
 ) -> Result<(StatusCode, &'static str)> {
     let start = Instant::now();
     enforce_upload_auth(&auth, &dongle_id)?;
+    if !validate_driving_log_params(&dongle_id, &timestamp, &segment, &file) {
+        return crate::loco_rs::controller::bad_request("Invalid driving log upload path");
+    }
     // Construct the URL to store the file
     let file_key = format!("{}_{}--{}--{}", dongle_id, timestamp, segment, file);
     let _upload_guard = ActiveUploadGuard::new(
@@ -293,29 +348,13 @@ pub async fn upload_driving_logs(
     //let response = client.request(&full_url).send().await;
 
     // Collect the binary data from the body
-    let mut buffer = BytesMut::new();
-    let mut stream = body.into_data_stream();
-
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(data) => {
-                upload_tracker.add_bytes(&upload_id, data.len());
-                buffer.extend_from_slice(&data);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Error reading request body after {} bytes in {:.2?}: {}",
-                    buffer.len(),
-                    start.elapsed(),
-                    e
-                );
-                return Ok((StatusCode::BAD_REQUEST, "Error reading request body"));
-            }
-        }
-    }
+    let data =
+        match read_upload_body(body, &upload_tracker, &upload_id, start, UPLOAD_BODY_LIMIT).await {
+            Ok(data) => data,
+            Err(err) => return Ok(err),
+        };
     drop(_upload_guard);
 
-    let data = buffer.freeze();
     let data_len = data.len() as i64;
 
     let duration = start.elapsed();
@@ -404,13 +443,16 @@ pub fn routes() -> Routes {
         .prefix("connectincoming")
         .add(
             "/{dongle_id}/{timestamp}/{segment}/{file}",
-            put(upload_driving_logs),
+            put(upload_driving_logs).layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
         )
         .add(
             "/{dongle_id}/crash/{log_id}/{commit}/{name}",
-            put(upload_crash),
+            put(upload_crash).layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
         )
-        .add("/{dongle_id}/boot/{file}", put(upload_bootlogs))
+        .add(
+            "/{dongle_id}/boot/{file}",
+            put(upload_bootlogs).layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
+        )
 }
 
 #[cfg(test)]
@@ -451,5 +493,70 @@ mod tests {
         let device = device_model("abc123", true);
         let result = validate_upload_auth(Some(&device), "abc123");
         assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn validates_upload_path_parameters() {
+        assert!(super::validate_driving_log_params(
+            "1d3dc3e03047b0c7",
+            "2024-02-05--16-22-28",
+            "0",
+            "qlog.zst"
+        ));
+        for derived in ["coords.json", "events.json", "sprite.jpg", "qlog.unlog"] {
+            assert!(
+                !super::validate_driving_log_params(
+                    "1d3dc3e03047b0c7",
+                    "2024-02-05--16-22-28",
+                    "0",
+                    derived
+                ),
+                "derived file {derived} must not be accepted as upload"
+            );
+        }
+        assert!(!super::validate_driving_log_params(
+            "../etc",
+            "2024-02-05--16-22-28",
+            "0",
+            "qlog.zst"
+        ));
+        assert!(!super::validate_driving_log_params(
+            "1d3dc3e03047b0c7",
+            "../bad",
+            "0",
+            "qlog.zst"
+        ));
+        assert!(!super::validate_driving_log_params(
+            "1d3dc3e03047b0c7",
+            "2024-02-05--16-22-28",
+            "0",
+            "../../etc/passwd"
+        ));
+        assert!(super::is_safe_segment_token("boot_2024-02-05.bz2"));
+        assert!(!super::is_safe_segment_token("../secret"));
+        assert!(!super::is_safe_segment_token("a/b"));
+    }
+
+    #[tokio::test]
+    async fn read_upload_body_rejects_oversized_payloads() {
+        let tracker = crate::common::upload_tracker::UploadTracker::new();
+        let start = std::time::Instant::now();
+
+        let ok =
+            super::read_upload_body(axum::body::Body::from("hello"), &tracker, "id-ok", start, 5)
+                .await
+                .unwrap();
+        assert_eq!(&ok[..], b"hello");
+
+        let err = super::read_upload_body(
+            axum::body::Body::from("hello!"),
+            &tracker,
+            "id-big",
+            start,
+            5,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
     }
 }
