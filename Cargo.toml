@@ -76,7 +76,7 @@ required-features = []
 
 [dev-dependencies]
 serial_test = "4"
-rstest = "0.28"
+rstest = "0.29"
 insta = { version = "1.34.0", features = ["redactions", "yaml", "filters"] }
 criterion = "0.5.1"
 tower = { version = "0.5", features = ["util"] }
