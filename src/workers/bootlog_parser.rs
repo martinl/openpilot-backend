@@ -68,13 +68,20 @@ impl worker::Worker<BootlogParserWorkerArgs> for BootlogParserWorker {
             };
         let bytes_stream = response.bytes_stream().map_err(std::io::Error::other);
         let stream_reader = tokio_util::io::StreamReader::new(bytes_stream);
-        let mut bz2_decoder = async_compression::tokio::bufread::BzDecoder::new(stream_reader);
+        const MAX_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+        let bz2_decoder = async_compression::tokio::bufread::BzDecoder::new(stream_reader);
+        let mut capped_decoder = bz2_decoder.take(MAX_DECOMPRESSED_BYTES + 1);
 
         let mut decompressed_data = Vec::new();
-        match bz2_decoder.read_to_end(&mut decompressed_data).await {
+        match capped_decoder.read_to_end(&mut decompressed_data).await {
             Ok(_) => (),
             Err(e) => return Err(sidekiq::Error::Message(e.to_string())),
         };
+        if decompressed_data.len() as u64 > MAX_DECOMPRESSED_BYTES {
+            return Err(sidekiq::Error::Message(
+                "Decompressed bootlog exceeds 128 MiB limit".to_string(),
+            ));
+        }
         let parsed_log = match parse_bootlog(decompressed_data).await {
             Ok(parsed_log) => parsed_log,
             Err(e) => return Err(sidekiq::Error::Message(e.to_string())),

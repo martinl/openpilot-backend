@@ -601,7 +601,7 @@ async fn handle_qlog(
 ) -> worker::Result<Option<QLogResult>> {
     let bytes_stream = response.bytes_stream().map_err(std::io::Error::other);
     let stream_reader = StreamReader::new(bytes_stream);
-    let mut decoder: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> =
+    let decoder: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> =
         if args.file.ends_with(".bz2") {
             Box::pin(bufread::BzDecoder::new(stream_reader))
         } else if args.file.ends_with(".zst") {
@@ -610,6 +610,8 @@ async fn handle_qlog(
             return Err(sidekiq::Error::Message("Invalid file type".to_string()));
         };
 
+    const MAX_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+    let mut decoder = tokio::io::AsyncReadExt::take(decoder, MAX_DECOMPRESSED_BYTES + 1);
     let mut decompressed_data = Vec::new();
 
     if let Err(e) = decoder.read_to_end(&mut decompressed_data).await {
@@ -633,6 +635,12 @@ async fn handle_qlog(
         } else {
             return Err(sidekiq::Error::Message(e.to_string()));
         }
+    }
+
+    if decompressed_data.len() as u64 > MAX_DECOMPRESSED_BYTES {
+        return Err(sidekiq::Error::Message(
+            "Decompressed qlog exceeds 128 MiB limit".to_string(),
+        ));
     }
 
     if decompressed_data.is_empty() {

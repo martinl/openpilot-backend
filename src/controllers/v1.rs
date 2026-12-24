@@ -993,14 +993,10 @@ async fn route_info(
     State(ctx): State<AppContext>,
     Path(fullname): Path<String>,
 ) -> Result<Response> {
-    let route_model = RM::find_route(&ctx.db, &fullname).await?;
-    if let Some(user_model) = auth.user_model {
-        if user_model.superuser {
-        } else {
-            DM::find_user_device(&ctx.db, user_model.id, &route_model.device_dongle_id).await?;
-            // just error if not found
-        }
+    if let Err(err_resp) = authorize_route_access(&auth, &ctx.db, &fullname).await {
+        return Ok(err_resp.into_response());
     }
+    let route_model = RM::find_route(&ctx.db, &fullname).await?;
     format::json(route_model)
 }
 
@@ -1010,11 +1006,19 @@ async fn patch_route(
     Path(fullname): Path<String>,
     Json(patch): Json<RoutePatch>,
 ) -> Result<Response> {
+    let dongle_id = fullname
+        .split_once('|')
+        .map(|(d, _)| d)
+        .unwrap_or(&fullname);
+    if let Err(err_resp) = authorize_device_access(&auth, &ctx.db, dongle_id).await {
+        return Ok(err_resp.into_response());
+    }
     let route_model = RM::find_route(&ctx.db, &fullname).await?;
-    if let Some(user_model) = auth.user_model {
-        if user_model.superuser {
-        } else {
-            DM::find_user_device(&ctx.db, user_model.id, &route_model.device_dongle_id).await?;
+    if route_model.device_dongle_id != dongle_id {
+        if let Err(err_resp) =
+            authorize_device_access(&auth, &ctx.db, &route_model.device_dongle_id).await
+        {
+            return Ok(err_resp.into_response());
         }
     }
     let mut active_route_model = route_model.into_active_model();
@@ -1031,10 +1035,8 @@ async fn preserved_routes(
     State(ctx): State<AppContext>,
     Path(dongle_id): Path<String>,
 ) -> Result<Response> {
-    if let Some(user_model) = auth.user_model {
-        if !user_model.superuser {
-            DM::find_user_device(&ctx.db, user_model.id, &dongle_id).await?; // just error if not found
-        }
+    if let Err(err_resp) = authorize_device_access(&auth, &ctx.db, &dongle_id).await {
+        return Ok(err_resp.into_response());
     }
     let route_models = RM::find_device_routes(&ctx.db, &dongle_id).await?;
     format::json(route_models)
